@@ -782,6 +782,7 @@ export function App() {
       {feedbackOpen && (
         <FeedbackDrawer
           role={obr.role}
+          playerName={obr.playerName}
           isObrAvailable={obr.isObrAvailable}
           activeTab={activeTab}
           onClose={() => setFeedbackOpen(false)}
