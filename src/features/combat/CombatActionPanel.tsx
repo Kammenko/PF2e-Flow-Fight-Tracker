@@ -1,0 +1,1150 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  Crosshair,
+  Flame,
+  Swords,
+  Wand2,
+  Target,
+  CheckCircle2,
+  Link2,
+  BookmarkPlus,
+  ExternalLink,
+  BookOpen,
+  Zap,
+  Footprints,
+  X,
+} from "lucide-react";
+import { DEGREE_META } from "../../core/constants";
+import type {
+  ActiveAoeConfig,
+  AoeShape,
+  CharacterSheet,
+  CombatEvent,
+  DegreeOfSuccess,
+  PendingMovement,
+  SaveRequestPayload,
+  SaveType,
+  SpellActionVariant,
+  StoredSpellMetadata,
+  TokenRef,
+} from "../../core/types";
+import {
+  COMMON_DAMAGE_TYPES,
+  formatHeightenedDamage,
+  getAllKnownSpellNames,
+  getAonSpellSearchUrl,
+  lookupSpellMetadata,
+  normalizeSpellKey,
+} from "../pathbuilder/spellDict";
+import {
+  activateObrAoeTool,
+  getAoeColor,
+  setActiveAoeConfig,
+  type AoeLivePreviewState,
+} from "../aoe/aoeTool";
+import {
+  buildSpatialSummary,
+  computeAoeArea,
+  findOverlappingTokens,
+} from "../aoe/pf2eGrid";
+import { broadcastCastFlash, broadcastSaveRequested } from "../obr/broadcast";
+import { ConditionChips } from "./ConditionChips";
+import {
+  ensureSheetCondition,
+  getEffectiveConditions,
+  REACTION_PRESETS,
+  TACTICAL_ACTIONS,
+  type ReactionPreset,
+} from "./conditions";
+
+type ActionMode = "weapon" | "spell_attack" | "aoe";
+
+interface CombatActionPanelProps {
+  activeCharacter: CharacterSheet | null;
+  selectedTarget: TokenRef | null;
+  sceneTokens: TokenRef[];
+  playerId: string;
+  isObrAvailable: boolean;
+  isAoeToolActive: boolean;
+  aoePreview: AoeLivePreviewState;
+  spellDbVersion: number;
+  pendingMovement: PendingMovement | null;
+  latestEventId?: string;
+  quickSpellRequest: { spellName: string; rank: number; spellDc: number } | null;
+  onClearQuickSpell: () => void;
+  onConsumePendingMovement: () => void;
+  onDismissPendingMovement: () => void;
+  onSelectTarget: (target: TokenRef | null) => void;
+  onUpdateCharacter: (sheet: CharacterSheet) => void;
+  onSaveSpellMetadata: (entry: StoredSpellMetadata) => void;
+  onLogCombatEvent: (event: CombatEvent) => void;
+  onAoeCastSimulated?: (payload: SaveRequestPayload) => void;
+}
+
+const DEGREES: DegreeOfSuccess[] = ["crit_success", "success", "fail", "crit_fail"];
+const SIZE_OPTIONS = [5, 10, 15, 20, 30, 60, 120];
+
+export function CombatActionPanel({
+  activeCharacter,
+  selectedTarget,
+  sceneTokens,
+  playerId,
+  isObrAvailable,
+  isAoeToolActive,
+  aoePreview,
+  spellDbVersion,
+  pendingMovement,
+  latestEventId,
+  quickSpellRequest,
+  onClearQuickSpell,
+  onConsumePendingMovement,
+  onDismissPendingMovement,
+  onSelectTarget,
+  onUpdateCharacter,
+  onSaveSpellMetadata,
+  onLogCombatEvent,
+  onAoeCastSimulated,
+}: CombatActionPanelProps) {
+  const [mode, setMode] = useState<ActionMode>("weapon");
+
+  // Weapon / single-target spell / tactical / reaction state
+  const [selectedWeaponId, setSelectedWeaponId] = useState<string>("");
+  const [customActionName, setCustomActionName] = useState<string>("");
+  const [damageInput, setDamageInput] = useState<string>("");
+  const [damageType, setDamageType] = useState<string>("fire");
+  const [notes, setNotes] = useState<string>("");
+  const [lastLoggedBanner, setLastLoggedBanner] = useState<string | null>(null);
+  const [selectedTacticalId, setSelectedTacticalId] = useState<string | null>(null);
+  const [isReaction, setIsReaction] = useState<boolean>(false);
+  const [reactionPreset, setReactionPreset] = useState<ReactionPreset>("Reactive Strike");
+
+  // AoE configuration state
+  const [aoeSpellName, setAoeSpellName] = useState<string>("Fireball");
+  const [aoeRank, setAoeRank] = useState<number>(3);
+  const [aoeShape, setAoeShape] = useState<AoeShape>("burst");
+  const [aoeSizeFt, setAoeSizeFt] = useState<number>(20);
+  const [aoeSaveType, setAoeSaveType] = useState<SaveType>("Reflex");
+  const [aoeDamageType, setAoeDamageType] = useState<string>("fire");
+  const [aoeSaveDc, setAoeSaveDc] = useState<string>("21");
+  const [aoeRolledDamage, setAoeRolledDamage] = useState<string>("");
+  const [includeCaster, setIncludeCaster] = useState<boolean>(false);
+  const [localCasterTokenId, setLocalCasterTokenId] = useState<string>("");
+  const [selectedVariantIdx, setSelectedVariantIdx] = useState<number>(0);
+
+  const effectiveCasterTokenId =
+    activeCharacter?.linkedTokenId ?? (localCasterTokenId || undefined);
+
+  const selectedTactical = selectedTacticalId
+    ? TACTICAL_ACTIONS.find((a) => a.id === selectedTacticalId) ?? null
+    : null;
+
+  const allCharacterSpells = activeCharacter
+    ? [
+        ...activeCharacter.spellCasters.flatMap((sc) => {
+          const groups =
+            sc.preparedByRank.length > 0 ? sc.preparedByRank : sc.spellsByRank;
+          return groups.flatMap((g) =>
+            g.spells.map((spell) => ({
+              spell,
+              rank: g.rank,
+              dc: sc.spellDc,
+            }))
+          );
+        }),
+        ...(activeCharacter.focusSpellGroups ?? []).flatMap((fg) => [
+          ...fg.focusCantrips.map((spell) => ({ spell, rank: 0, dc: fg.spellDc })),
+          ...fg.focusSpells.map((spell) => ({
+            spell,
+            rank: fg.focusRank,
+            dc: fg.spellDc,
+          })),
+        ]),
+      ]
+    : [];
+
+  // Sync default weapon & DC when active character/companion changes
+  useEffect(() => {
+    if (!activeCharacter) {
+      setSelectedWeaponId("");
+      return;
+    }
+    const stillValid = activeCharacter.weapons.some((w) => w.id === selectedWeaponId);
+    if (!stillValid) {
+      setSelectedWeaponId(activeCharacter.weapons[0]?.id ?? "");
+    }
+    if (activeCharacter.spellCasters.length > 0) {
+      setAoeSaveDc(String(activeCharacter.spellCasters[0].spellDc));
+    } else if (
+      activeCharacter.focusSpellGroups &&
+      activeCharacter.focusSpellGroups.length > 0
+    ) {
+      setAoeSaveDc(String(activeCharacter.focusSpellGroups[0].spellDc));
+      setAoeRank(activeCharacter.focusSpellGroups[0].focusRank);
+    }
+  }, [activeCharacter, selectedWeaponId]);
+
+  const buildCurrentAoeConfig = useCallback((): ActiveAoeConfig => {
+    const parsedDc = aoeSaveDc.trim() ? Number(aoeSaveDc) : undefined;
+    const parsedDmg = aoeRolledDamage.trim() ? Number(aoeRolledDamage) : undefined;
+
+    return {
+      casterCharacterKey: activeCharacter?.characterKey ?? "unknown",
+      casterName: activeCharacter?.name ?? "Caster",
+      casterTokenId: effectiveCasterTokenId,
+      spellName: aoeSpellName.trim() || "Custom AoE Spell",
+      spellRank: aoeRank,
+      shape: aoeShape,
+      sizeFt: aoeSizeFt,
+      saveType: aoeSaveType,
+      saveDc: parsedDc !== undefined && !Number.isNaN(parsedDc) ? parsedDc : undefined,
+      damageType: aoeDamageType,
+      rolledDamage:
+        parsedDmg !== undefined && !Number.isNaN(parsedDmg) ? parsedDmg : undefined,
+      includeCaster,
+    };
+  }, [
+    activeCharacter,
+    effectiveCasterTokenId,
+    aoeSpellName,
+    aoeRank,
+    aoeShape,
+    aoeSizeFt,
+    aoeSaveType,
+    aoeSaveDc,
+    aoeDamageType,
+    aoeRolledDamage,
+    includeCaster,
+  ]);
+
+  // Dynamically sync AoE settings into the OBR tool whenever any AoE parameter changes
+  useEffect(() => {
+    setActiveAoeConfig(buildCurrentAoeConfig());
+  }, [buildCurrentAoeConfig]);
+
+  // Handle quick spell selection from Pathbuilder sheet
+  useEffect(() => {
+    if (!quickSpellRequest) return;
+    const { spellName, rank, spellDc } = quickSpellRequest;
+    const meta = lookupSpellMetadata(spellName);
+
+    setAoeSaveDc(String(spellDc));
+    setAoeRank(rank);
+    setSelectedVariantIdx(0);
+    setSelectedTacticalId(null);
+
+    if (meta?.area) {
+      setMode("aoe");
+      setAoeSpellName(spellName);
+      setAoeShape(meta.area.shape);
+      setAoeSizeFt(meta.area.sizeFt);
+      setAoeSaveType(meta.save);
+      setAoeDamageType(meta.damageType ?? "fire");
+    } else if (meta && meta.save !== "Spell Attack" && meta.save !== "None") {
+      setMode("aoe");
+      setAoeSpellName(spellName);
+      setAoeSaveType(meta.save);
+      setAoeDamageType(meta.damageType ?? "mental");
+    } else {
+      setMode("spell_attack");
+      setCustomActionName(spellName);
+      if (meta?.damageType) setDamageType(meta.damageType);
+    }
+    onClearQuickSpell();
+  }, [quickSpellRequest, onClearQuickSpell]);
+
+  const handleAoeSpellNameChange = (name: string) => {
+    setAoeSpellName(name);
+    setSelectedVariantIdx(0);
+    const meta = lookupSpellMetadata(name);
+    if (meta) {
+      if (meta.area) {
+        setAoeShape(meta.area.shape);
+        setAoeSizeFt(meta.area.sizeFt);
+      }
+      setAoeSaveType(meta.save);
+      if (meta.damageType) setAoeDamageType(meta.damageType);
+    }
+  };
+
+  const handleSelectVariant = (variant: SpellActionVariant, idx: number) => {
+    setSelectedVariantIdx(idx);
+    if (variant.area) {
+      setAoeShape(variant.area.shape);
+      setAoeSizeFt(variant.area.sizeFt);
+    }
+  };
+
+  const handleSaveCurrentToSpellDb = () => {
+    const cleanName = aoeSpellName.trim();
+    const key = normalizeSpellKey(cleanName);
+    if (!key) return;
+
+    const existing = lookupSpellMetadata(cleanName);
+    const entry: StoredSpellMetadata = {
+      ...(existing ?? {}),
+      spellKey: key,
+      name: cleanName,
+      area: { shape: aoeShape, sizeFt: aoeSizeFt },
+      save: aoeSaveType,
+      damageType: aoeDamageType,
+      isCustom: true,
+      updatedAt: Date.now(),
+    };
+    onSaveSpellMetadata(entry);
+    setLastLoggedBanner(
+      `Saved "${cleanName}" (${aoeSizeFt}-ft ${aoeShape}, ${aoeSaveType}, ${aoeDamageType}) to local Spell DB.`
+    );
+  };
+
+  const handleCasterTokenChange = (tokenId: string) => {
+    setLocalCasterTokenId(tokenId);
+    if (activeCharacter) {
+      onUpdateCharacter({
+        ...activeCharacter,
+        linkedTokenId: tokenId || undefined,
+      });
+    }
+  };
+
+  const handleSelectReactionPreset = (preset: ReactionPreset) => {
+    setReactionPreset(preset);
+    setSelectedTacticalId(null);
+    if (preset === "Shield Block" || preset === "Nimble Dodge") {
+      setCustomActionName(preset);
+    } else if (preset === "Custom") {
+      setCustomActionName("");
+    }
+  };
+
+  const handleLogStandaloneStride = () => {
+    if (!pendingMovement) return;
+    const actorConditions = getEffectiveConditions(activeCharacter);
+    const event: CombatEvent = {
+      id: crypto.randomUUID(),
+      timestamp: Date.now(),
+      kind: "stride",
+      actorCharacterKey: activeCharacter?.characterKey ?? "unknown",
+      actorName: activeCharacter?.name ?? pendingMovement.tokenName,
+      actionName: "Stride",
+      targetName: pendingMovement.adjacentTargetName,
+      movementContext: pendingMovement.summary,
+      actorConditions: actorConditions.length > 0 ? actorConditions : undefined,
+      isReaction: isReaction || undefined,
+      triggeredByEventId: isReaction ? latestEventId : undefined,
+      isHighlight: false,
+    };
+
+    onLogCombatEvent(event);
+    onConsumePendingMovement();
+    setIsReaction(false);
+    setLastLoggedBanner(`${event.actorName}: ${pendingMovement.summary}`);
+  };
+
+  // Re-evaluate lookup whenever spellDbVersion ticks after saving to IndexedDB
+  void spellDbVersion;
+  const spellDictMatch = lookupSpellMetadata(aoeSpellName);
+  const spellAttackMeta = lookupSpellMetadata(customActionName);
+  const needsCasterOrigin = aoeShape !== "burst";
+  const knownSpellNames = getAllKnownSpellNames();
+  const heightenedHint = spellDictMatch
+    ? formatHeightenedDamage(spellDictMatch, aoeRank)
+    : null;
+  const activeVariant = spellDictMatch?.variants?.[selectedVariantIdx];
+
+  const handleLogDegree = (degree: DegreeOfSuccess) => {
+    const actorName = activeCharacter?.name ?? "Unknown Actor";
+    const actorCharacterKey = activeCharacter?.characterKey ?? "unknown";
+    const weapon = activeCharacter?.weapons.find((w) => w.id === selectedWeaponId);
+
+    const parsedDamage = damageInput.trim() ? Number(damageInput) : undefined;
+    const validDamage =
+      parsedDamage !== undefined && !Number.isNaN(parsedDamage) ? parsedDamage : undefined;
+
+    let kind: CombatEvent["kind"] =
+      mode === "weapon" ? "weapon_strike" : "spell_attack";
+    let actionName =
+      mode === "weapon"
+        ? weapon?.display || customActionName.trim() || "Unarmed Strike"
+        : customActionName.trim() || "Spell Attack";
+    let conditions: string[] | undefined;
+    let combinedNotes = notes.trim();
+    let updatedSheet = activeCharacter;
+
+    // Tactical / Skill Action overrides
+    if (selectedTactical) {
+      kind = "tactical_action";
+      actionName = selectedTactical.label;
+      const autoConds = selectedTactical.targetConditionsByDegree[degree];
+      if (autoConds && autoConds.length > 0) {
+        conditions = [...autoConds];
+      }
+      const autoNote = selectedTactical.selfNoteByDegree?.[degree];
+      if (autoNote) {
+        combinedNotes = combinedNotes ? `${combinedNotes} · ${autoNote}` : autoNote;
+      }
+      if (
+        updatedSheet &&
+        selectedTactical.selfConditionOnSuccess &&
+        (degree === "success" || degree === "crit_success")
+      ) {
+        updatedSheet = ensureSheetCondition(
+          updatedSheet,
+          selectedTactical.selfConditionOnSuccess
+        );
+        onUpdateCharacter(updatedSheet);
+      }
+    } else if (isReaction) {
+      if (reactionPreset === "Reactive Strike") {
+        actionName = weapon?.display
+          ? `Reactive Strike (${weapon.display})`
+          : "Reactive Strike";
+      } else if (reactionPreset === "Shield Block" || reactionPreset === "Nimble Dodge") {
+        actionName = reactionPreset;
+      } else if (customActionName.trim()) {
+        actionName = customActionName.trim();
+      }
+    }
+
+    const actorConditions = getEffectiveConditions(updatedSheet);
+    const movementContext = pendingMovement?.summary;
+    const resolvedDamageType =
+      mode === "weapon" ? weapon?.damageType || damageType : damageType;
+
+    const event: CombatEvent = {
+      id: crypto.randomUUID(),
+      timestamp: Date.now(),
+      kind,
+      actorCharacterKey,
+      actorName,
+      actionName,
+      targetName: selectedTarget?.name ?? "Unselected Target",
+      targetTokenId: selectedTarget?.id,
+      degree,
+      damage: validDamage,
+      damageType: validDamage !== undefined ? resolvedDamageType : undefined,
+      conditions,
+      notes: combinedNotes || undefined,
+      isReaction: isReaction || undefined,
+      triggeredByEventId: isReaction ? latestEventId : undefined,
+      movementContext,
+      actorConditions: actorConditions.length > 0 ? actorConditions : undefined,
+      isHighlight:
+        degree === "crit_success" ||
+        degree === "crit_fail" ||
+        isReaction ||
+        (validDamage !== undefined && validDamage >= 20),
+    };
+
+    onLogCombatEvent(event);
+    if (pendingMovement) {
+      onConsumePendingMovement();
+    }
+
+    const condBanner = conditions ? ` [${conditions.join(", ")}]` : "";
+    const reactPrefix = isReaction ? "⚡ " : "";
+    setLastLoggedBanner(
+      `${reactPrefix}${actorName}: ${actionName} → ${event.targetName} (${DEGREE_META[degree].label}${
+        validDamage !== undefined ? `, ${validDamage} ${resolvedDamageType}` : ""
+      }${condBanner})`
+    );
+    setDamageInput("");
+    setNotes("");
+    setIsReaction(false);
+    setSelectedTacticalId(null);
+  };
+
+  const handleArmAoeTool = async () => {
+    const config = buildCurrentAoeConfig();
+    await activateObrAoeTool(config);
+  };
+
+  const handleDisarmAoeTool = () => {
+    setActiveAoeConfig(null);
+  };
+
+  // Standalone browser simulation for testing the full 5-10-5 + GM Save Queue flow outside OBR
+  const handleSimulateStandaloneCast = async () => {
+    const config = buildCurrentAoeConfig();
+    const dpi = 150;
+    const cursorWorld = selectedTarget?.position ?? { x: 450, y: 300 };
+    const casterToken =
+      sceneTokens.find((t) => t.id === config.casterTokenId) ?? sceneTokens[0];
+
+    const result = computeAoeArea({
+      shape: config.shape,
+      sizeFt: config.sizeFt,
+      cursorWorld,
+      casterToken,
+      dpi,
+      includeCaster: config.includeCaster,
+    });
+
+    if (result.missingCasterToken) {
+      setLastLoggedBanner(
+        `Select a Caster Token before casting a ${config.shape} spell.`
+      );
+      return;
+    }
+
+    const caughtTargets = findOverlappingTokens(result.cells, sceneTokens, dpi);
+    const spatialSummary = buildSpatialSummary({
+      shape: config.shape,
+      sizeFt: config.sizeFt,
+      originGrid: result.originGrid,
+      direction: result.direction,
+      includeCaster: config.includeCaster,
+      affectedSquaresCount: result.cells.length,
+      caughtTargets,
+    });
+
+    const payload: SaveRequestPayload = {
+      id: crypto.randomUUID(),
+      timestamp: Date.now(),
+      casterPlayerId: playerId,
+      casterCharacterKey: config.casterCharacterKey,
+      casterName: config.casterName,
+      spellName: config.spellName,
+      spellRank: config.spellRank,
+      saveType: config.saveType,
+      saveDc: config.saveDc,
+      damageType: config.damageType,
+      rolledDamage: config.rolledDamage,
+      spatialSummary,
+      targets: caughtTargets.map((t) => ({ tokenId: t.id, tokenName: t.name })),
+    };
+
+    await Promise.all([
+      broadcastCastFlash({
+        id: crypto.randomUUID(),
+        squares: result.cells,
+        color: getAoeColor(config.damageType),
+        durationMs: 1800,
+        spellName: config.spellName,
+      }),
+      broadcastSaveRequested(payload),
+    ]);
+    onAoeCastSimulated?.(payload);
+    setLastLoggedBanner(
+      `Broadcast CAST_FLASH & SAVE_REQUESTED for ${config.spellName} (${caughtTargets.length} targets caught).`
+    );
+  };
+
+  return (
+    <div className="panel-stack">
+      {/* Mode Selector */}
+      <div className="segmented">
+        <button
+          type="button"
+          className={`seg-btn ${mode === "weapon" ? "seg-active" : ""}`}
+          onClick={() => setMode("weapon")}
+        >
+          <Swords size={13} /> Strike
+        </button>
+        <button
+          type="button"
+          className={`seg-btn ${mode === "spell_attack" ? "seg-active" : ""}`}
+          onClick={() => setMode("spell_attack")}
+        >
+          <Wand2 size={13} /> Spell / Focus
+        </button>
+        <button
+          type="button"
+          className={`seg-btn ${mode === "aoe" ? "seg-active" : ""}`}
+          onClick={() => setMode("aoe")}
+        >
+          <Flame size={13} /> AoE Template
+        </button>
+      </div>
+
+      {/* Dismissible Auto-Captured Movement Pill */}
+      {pendingMovement && (
+        <div className="movement-pill">
+          <div className="movement-pill-text">
+            <Footprints size={13} />
+            <span>
+              <strong>Last move:</strong> {pendingMovement.shortLabel}
+            </span>
+          </div>
+          <div className="btn-row">
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={handleLogStandaloneStride}
+              title="Log this movement as a standalone Stride beat"
+            >
+              Stride
+            </button>
+            <button
+              type="button"
+              className="btn-icon btn-icon-xs"
+              aria-label="Dismiss last movement"
+              onClick={onDismissPendingMovement}
+            >
+              <X size={11} />
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Compact Active Character Condition Chips */}
+      {activeCharacter && (
+        <ConditionChips
+          character={activeCharacter}
+          onUpdateCharacter={onUpdateCharacter}
+          compact
+        />
+      )}
+
+      {lastLoggedBanner && (
+        <div className="alert alert-success">
+          <CheckCircle2 size={14} /> <span>{lastLoggedBanner}</span>
+        </div>
+      )}
+
+      {mode !== "aoe" ? (
+        <section className="card">
+          <div className="card-header">
+            <h2 className="card-title">
+              <Target size={15} /> Physical-Dice Action
+            </h2>
+            <button
+              type="button"
+              className={`reaction-toggle ${isReaction ? "reaction-toggle-active" : ""}`}
+              aria-pressed={isReaction}
+              onClick={() => setIsReaction((v) => !v)}
+              title="Mark as off-turn Reaction (links to latest logged event)"
+            >
+              <Zap size={12} /> Reaction
+            </button>
+          </div>
+
+          {/* Reaction Quick Presets */}
+          {isReaction && (
+            <div className="reaction-bar">
+              {REACTION_PRESETS.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  className={`variant-pill ${
+                    reactionPreset === preset ? "variant-pill-active" : ""
+                  }`}
+                  onClick={() => handleSelectReactionPreset(preset)}
+                >
+                  {preset}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {/* Iconic PF2e Tactical & Skill Actions Bar */}
+          <div className="stack-xs">
+            <div className="card-header">
+              <span className="field-label">Tactical &amp; Skill Actions</span>
+              {selectedTactical && (
+                <button
+                  type="button"
+                  className="aon-link"
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: 0 }}
+                  onClick={() => setSelectedTacticalId(null)}
+                >
+                  Clear ({selectedTactical.label})
+                </button>
+              )}
+            </div>
+            <div className="tactical-bar">
+              {TACTICAL_ACTIONS.map((act) => {
+                const isSelected = selectedTacticalId === act.id;
+                return (
+                  <button
+                    key={act.id}
+                    type="button"
+                    className={`tactical-chip ${isSelected ? "tactical-chip-active" : ""}`}
+                    aria-pressed={isSelected}
+                    title={act.skillHint}
+                    onClick={() =>
+                      setSelectedTacticalId((prev) => (prev === act.id ? null : act.id))
+                    }
+                  >
+                    {act.label}
+                  </button>
+                );
+              })}
+            </div>
+            {selectedTactical && (
+              <div className="row-sub">
+                <strong>{selectedTactical.label}:</strong> {selectedTactical.skillHint} —
+                tap a degree below to auto-apply conditions.
+              </div>
+            )}
+          </div>
+
+          {/* Target Selection (auto-filled by OBR Context Menu) */}
+          <div className="stack-xs">
+            <label className="field-label" htmlFor="target-select">
+              Target Token (right-click token in OBR → Log Attack / Spell)
+            </label>
+            <select
+              id="target-select"
+              className="select"
+              value={selectedTarget?.id ?? ""}
+              onChange={(e) => {
+                const found = sceneTokens.find((t) => t.id === e.target.value) ?? null;
+                onSelectTarget(found);
+              }}
+            >
+              <option value="">— Select target token —</option>
+              {sceneTokens.map((token) => (
+                <option key={token.id} value={token.id}>
+                  {token.name}
+                </option>
+              ))}
+            </select>
+
+            {!selectedTactical &&
+              (mode === "weapon" ? (
+                <>
+                  <label className="field-label" htmlFor="weapon-select">
+                    {isReaction && reactionPreset === "Custom"
+                      ? "Custom Reaction Name"
+                      : "Weapon"}
+                  </label>
+                  {isReaction &&
+                  (reactionPreset === "Custom" ||
+                    reactionPreset === "Shield Block" ||
+                    reactionPreset === "Nimble Dodge") ? (
+                    <input
+                      id="weapon-select"
+                      className="input"
+                      type="text"
+                      placeholder="e.g. Shield Block, Stand Still, Nimble Dodge"
+                      value={customActionName}
+                      onChange={(e) => setCustomActionName(e.target.value)}
+                    />
+                  ) : activeCharacter && activeCharacter.weapons.length > 0 ? (
+                    <select
+                      id="weapon-select"
+                      className="select"
+                      value={selectedWeaponId}
+                      onChange={(e) => setSelectedWeaponId(e.target.value)}
+                    >
+                      {activeCharacter.weapons.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.display} (+{w.attackBonus} · {w.damageDie}
+                          {w.damageBonus >= 0 ? `+${w.damageBonus}` : w.damageBonus}{" "}
+                          {w.damageType})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      id="weapon-select"
+                      className="input"
+                      type="text"
+                      placeholder="e.g. +1 Striking Longsword"
+                      value={customActionName}
+                      onChange={(e) => setCustomActionName(e.target.value)}
+                    />
+                  )}
+                </>
+              ) : (
+                <>
+                  <label className="field-label" htmlFor="spell-attack-name">
+                    Spell / Focus Spell Name
+                  </label>
+                  <input
+                    id="spell-attack-name"
+                    className="input"
+                    type="text"
+                    list="character-spells-datalist"
+                    placeholder="e.g. Ki Strike, Qi Rush, Ray of Frost"
+                    value={customActionName}
+                    onChange={(e) => setCustomActionName(e.target.value)}
+                  />
+                  <datalist id="character-spells-datalist">
+                    {allCharacterSpells.map((s, idx) => (
+                      <option key={`${s.spell}-${idx}`} value={s.spell} />
+                    ))}
+                  </datalist>
+
+                  {spellAttackMeta && (
+                    <div className="spell-spec-box">
+                      <div className="card-header">
+                        <span className="row-title">
+                          <BookOpen size={12} /> {spellAttackMeta.name ?? customActionName}
+                          {spellAttackMeta.actions ? ` (${spellAttackMeta.actions}A)` : ""}
+                        </span>
+                        <a
+                          className="aon-link"
+                          href={getAonSpellSearchUrl(customActionName)}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          AoN <ExternalLink size={10} />
+                        </a>
+                      </div>
+                      {spellAttackMeta.description && (
+                        <div className="row-sub">{spellAttackMeta.description}</div>
+                      )}
+                    </div>
+                  )}
+                </>
+              ))}
+
+            <div className="two-col">
+              <div>
+                <label className="field-label" htmlFor="dmg-input">
+                  Damage / Healing (optional)
+                </label>
+                <input
+                  id="dmg-input"
+                  className="input"
+                  type="number"
+                  min={0}
+                  placeholder="e.g. 14"
+                  value={damageInput}
+                  onChange={(e) => setDamageInput(e.target.value)}
+                />
+              </div>
+              {mode === "spell_attack" && !selectedTactical && (
+                <div>
+                  <label className="field-label" htmlFor="dmg-type-select">
+                    Damage Type
+                  </label>
+                  <select
+                    id="dmg-type-select"
+                    className="select"
+                    value={damageType}
+                    onChange={(e) => setDamageType(e.target.value)}
+                  >
+                    {COMMON_DAMAGE_TYPES.map((t) => (
+                      <option key={t} value={t}>
+                        {t}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+
+            <label className="field-label" htmlFor="action-notes">
+              Tactical Note (optional)
+            </label>
+            <input
+              id="action-notes"
+              className="input"
+              type="text"
+              placeholder="e.g. Flanking, Off-Guard, Stunning Blows"
+              value={notes}
+              onChange={(e) => setNotes(e.target.value)}
+            />
+          </div>
+
+          {/* 4-Degree Physical Dice Outcome Buttons */}
+          <div className="degree-grid">
+            {DEGREES.map((deg) => (
+              <button
+                key={deg}
+                type="button"
+                className={`degree-btn degree-${deg}`}
+                onClick={() => handleLogDegree(deg)}
+              >
+                {DEGREE_META[deg].label}
+              </button>
+            ))}
+          </div>
+        </section>
+      ) : (
+        /* AoE Template Configurator & Live-Synced Tool Trigger */
+        <section className="card">
+          <div className="card-header">
+            <h2 className="card-title">
+              <Crosshair size={15} /> PF2e 5-10-5 AoE Targeter
+            </h2>
+            <span className={`badge ${spellDictMatch ? "badge-ok" : "badge-warn"}`}>
+              {spellDictMatch?.isCustom
+                ? "Custom Spell DB"
+                : spellDictMatch
+                ? "Spell DB"
+                : "Fallback Picker"}
+            </span>
+          </div>
+
+          <div className="stack-xs">
+            <label className="field-label" htmlFor="aoe-spell-name">
+              Spell Name
+            </label>
+            <input
+              id="aoe-spell-name"
+              className="input"
+              type="text"
+              list="aoe-spells-datalist"
+              placeholder="Qi Blast, Fireball, Breathe Fire, Cone of Cold..."
+              value={aoeSpellName}
+              onChange={(e) => handleAoeSpellNameChange(e.target.value)}
+            />
+            <datalist id="aoe-spells-datalist">
+              {allCharacterSpells.map((s, idx) => (
+                <option key={`char-aoe-${s.spell}-${idx}`} value={s.spell} />
+              ))}
+              {knownSpellNames.map((name) => (
+                <option key={`db-${name}`} value={name} />
+              ))}
+            </datalist>
+
+            {/* Spell Metadata Specs Box (from Built-in + IndexedDB Spell DB) */}
+            {spellDictMatch && (
+              <div className="spell-spec-box">
+                <div className="card-header">
+                  <span className="row-title">
+                    <BookOpen size={12} />{" "}
+                    {spellDictMatch.actions ? `${spellDictMatch.actions}A · ` : ""}
+                    {spellDictMatch.isBasicSave ? "Basic " : ""}
+                    {spellDictMatch.save}
+                    {activeVariant?.damageNote
+                      ? ` · ${activeVariant.damageNote}`
+                      : heightenedHint
+                      ? ` · R${aoeRank}: ${heightenedHint}`
+                      : ""}
+                  </span>
+                  <a
+                    className="aon-link"
+                    href={getAonSpellSearchUrl(aoeSpellName)}
+                    target="_blank"
+                    rel="noreferrer"
+                    title="Open official Archives of Nethys rules"
+                  >
+                    AoN <ExternalLink size={10} />
+                  </a>
+                </div>
+                {spellDictMatch.description && (
+                  <div className="row-sub">{spellDictMatch.description}</div>
+                )}
+
+                {/* Variable-action variants (e.g. Qi Blast 1A/2A/3A cones, Heal 1A/2A/3A) */}
+                {spellDictMatch.variants && spellDictMatch.variants.length > 0 && (
+                  <div className="variant-row">
+                    {spellDictMatch.variants.map((variant, idx) => (
+                      <button
+                        key={variant.label}
+                        type="button"
+                        className={`variant-pill ${
+                          selectedVariantIdx === idx ? "variant-pill-active" : ""
+                        }`}
+                        onClick={() => handleSelectVariant(variant, idx)}
+                      >
+                        {variant.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Inline Fallback / Override Picker */}
+            <div className="two-col">
+              <div>
+                <label className="field-label" htmlFor="aoe-shape">
+                  Shape
+                </label>
+                <select
+                  id="aoe-shape"
+                  className="select"
+                  value={aoeShape}
+                  onChange={(e) => setAoeShape(e.target.value as AoeShape)}
+                >
+                  <option value="burst">Burst (Intersection)</option>
+                  <option value="cone">Cone (From Caster Token)</option>
+                  <option value="emanation">Emanation (From Caster Token)</option>
+                  <option value="line">Line (From Caster Token)</option>
+                </select>
+              </div>
+              <div>
+                <label className="field-label" htmlFor="aoe-size">
+                  Size (ft)
+                </label>
+                <select
+                  id="aoe-size"
+                  className="select"
+                  value={aoeSizeFt}
+                  onChange={(e) => setAoeSizeFt(Number(e.target.value))}
+                >
+                  {SIZE_OPTIONS.map((ft) => (
+                    <option key={ft} value={ft}>
+                      {ft} ft
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {needsCasterOrigin && (
+              <div>
+                <label className="field-label" htmlFor="aoe-caster-token">
+                  <Link2 size={12} /> Caster Origin Token (required for {aoeShape})
+                </label>
+                <select
+                  id="aoe-caster-token"
+                  className={`select ${!effectiveCasterTokenId ? "select-attention" : ""}`}
+                  value={effectiveCasterTokenId ?? ""}
+                  onChange={(e) => handleCasterTokenChange(e.target.value)}
+                >
+                  <option value="">
+                    — Pick caster token (or select token on map) —
+                  </option>
+                  {sceneTokens.map((token) => (
+                    <option key={token.id} value={token.id}>
+                      {token.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            {aoeShape === "emanation" && (
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={includeCaster}
+                  onChange={(e) => setIncludeCaster(e.target.checked)}
+                />
+                <span>Include Caster in Emanation</span>
+              </label>
+            )}
+
+            <div className="three-col">
+              <div>
+                <label className="field-label" htmlFor="aoe-save">
+                  Save
+                </label>
+                <select
+                  id="aoe-save"
+                  className="select"
+                  value={aoeSaveType}
+                  onChange={(e) => setAoeSaveType(e.target.value as SaveType)}
+                >
+                  <option value="Reflex">Reflex</option>
+                  <option value="Fortitude">Fortitude</option>
+                  <option value="Will">Will</option>
+                  <option value="None">None</option>
+                </select>
+              </div>
+              <div>
+                <label className="field-label" htmlFor="aoe-dc">
+                  Save DC
+                </label>
+                <input
+                  id="aoe-dc"
+                  className="input"
+                  type="number"
+                  value={aoeSaveDc}
+                  onChange={(e) => setAoeSaveDc(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="field-label" htmlFor="aoe-dmg">
+                  Rolled Dmg
+                </label>
+                <input
+                  id="aoe-dmg"
+                  className="input"
+                  type="number"
+                  min={0}
+                  placeholder="IRL roll"
+                  value={aoeRolledDamage}
+                  onChange={(e) => setAoeRolledDamage(e.target.value)}
+                />
+              </div>
+            </div>
+
+            <div className="two-col" style={{ alignItems: "end" }}>
+              <div>
+                <label className="field-label" htmlFor="aoe-dmg-type">
+                  Damage / Effect Type
+                </label>
+                <select
+                  id="aoe-dmg-type"
+                  className="select"
+                  value={aoeDamageType}
+                  onChange={(e) => setAoeDamageType(e.target.value)}
+                >
+                  {COMMON_DAMAGE_TYPES.map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                type="button"
+                className="btn btn-secondary btn-sm"
+                disabled={!aoeSpellName.trim()}
+                onClick={handleSaveCurrentToSpellDb}
+                title="Save these spell specs to local IndexedDB so they auto-load next time"
+              >
+                <BookmarkPlus size={13} /> Save to Spell DB
+              </button>
+            </div>
+          </div>
+
+          <div className="btn-row-spread">
+            {isObrAvailable ? (
+              <>
+                {isAoeToolActive ? (
+                  <span className="badge badge-ok">
+                    AoE Tool Active · Auto-Syncs on Change
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-sm"
+                    onClick={() => void handleArmAoeTool()}
+                  >
+                    <Crosshair size={14} /> Activate Map AoE Tool
+                  </button>
+                )}
+                {isAoeToolActive && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    onClick={handleDisarmAoeTool}
+                  >
+                    Clear Preview
+                  </button>
+                )}
+              </>
+            ) : (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void handleSimulateStandaloneCast()}
+              >
+                <Flame size={14} /> Cast AoE on Demo Grid (Broadcast Save)
+              </button>
+            )}
+          </div>
+
+          {isAoeToolActive && aoePreview.missingCasterToken && (
+            <div className="alert alert-error">
+              Select a <strong>Caster Origin Token</strong> above (or select a token on the
+              map) — PF2e {aoeShape}s must originate from the caster&apos;s square.
+            </div>
+          )}
+
+          {isAoeToolActive && !aoePreview.missingCasterToken && (
+            <div className="preview-box">
+              <div className="row-title">
+                Live Preview: {aoePreview.squaresCount} squares ·{" "}
+                {aoePreview.caughtTargets.length} caught
+              </div>
+              <div className="row-sub">
+                {aoePreview.caughtTargets.length > 0
+                  ? aoePreview.caughtTargets.map((t) => t.name).join(", ")
+                  : "Move cursor over the OBR map and click to send SAVE_REQUESTED to GM."}
+              </div>
+            </div>
+          )}
+        </section>
+      )}
+    </div>
+  );
+}
