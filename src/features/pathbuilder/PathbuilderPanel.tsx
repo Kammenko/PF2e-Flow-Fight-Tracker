@@ -27,6 +27,7 @@ import {
   formatShortSourceUrl,
 } from "./urlFetcher";
 import { ConditionChips } from "../combat/ConditionChips";
+import { isShieldBroken, SHIELD_PRESETS } from "../combat/turnEconomy";
 
 interface PathbuilderPanelProps {
   activeCharacter: CharacterSheet | null;
@@ -78,6 +79,45 @@ export function PathbuilderPanel({
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
   const [refreshSuccess, setRefreshSuccess] = useState<string | null>(null);
+  const [shieldEditing, setShieldEditing] = useState(false);
+  const [shieldName, setShieldName] = useState("Steel Shield");
+  const [shieldHardness, setShieldHardness] = useState("5");
+  const [shieldMaxHp, setShieldMaxHp] = useState("20");
+  const [shieldBt, setShieldBt] = useState("10");
+
+  const openShieldEditor = () => {
+    const s = activeCharacter?.shield;
+    setShieldName(s?.name ?? "Steel Shield");
+    setShieldHardness(String(s?.hardness ?? 5));
+    setShieldMaxHp(String(s?.maxHp ?? 20));
+    setShieldBt(String(s?.brokenThreshold ?? Math.floor((s?.maxHp ?? 20) / 2)));
+    setShieldEditing(true);
+  };
+
+  const handleSaveShield = () => {
+    if (!activeCharacter) return;
+    const maxHp = Math.max(1, Number(shieldMaxHp) || 20);
+    const hardness = Math.max(0, Number(shieldHardness) || 0);
+    const bt =
+      shieldBt.trim() !== "" && !Number.isNaN(Number(shieldBt))
+        ? Math.max(0, Number(shieldBt))
+        : Math.floor(maxHp / 2);
+    const prevCurrent = activeCharacter.shield?.currentHp;
+    const currentHp =
+      prevCurrent !== undefined ? Math.min(prevCurrent, maxHp) : maxHp;
+
+    onUpdateCharacter({
+      ...activeCharacter,
+      shield: {
+        name: shieldName.trim() || "Shield",
+        hardness,
+        maxHp,
+        currentHp,
+        brokenThreshold: bt,
+      },
+    });
+    setShieldEditing(false);
+  };
 
   const handleRefreshActiveSheet = async () => {
     if (!activeCharacter?.sourceUrl) return;
@@ -290,6 +330,196 @@ export function PathbuilderPanel({
             )}
           </div>
         </div>
+      </section>
+
+      {/* Shield Card (View / Adjust HP / Configure) */}
+      <section className="card">
+        <div className="card-header">
+          <h3 className="card-title">
+            <Shield size={14} />{" "}
+            {activeCharacter.shield ? activeCharacter.shield.name : "Shield"}
+          </h3>
+          <div className="btn-row">
+            {activeCharacter.shield && isShieldBroken(activeCharacter.shield) && (
+              <span className="pill pill-danger">BROKEN</span>
+            )}
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={() =>
+                shieldEditing ? setShieldEditing(false) : openShieldEditor()
+              }
+            >
+              {shieldEditing
+                ? "Cancel"
+                : activeCharacter.shield
+                ? "Edit"
+                : "+ Add Shield"}
+            </button>
+          </div>
+        </div>
+
+        {activeCharacter.shield && !shieldEditing && (
+          <div className="resource-row">
+            <div>
+              <div className="row-title">
+                HP {activeCharacter.shield.currentHp}/{activeCharacter.shield.maxHp}
+              </div>
+              <div className="row-sub">
+                Hardness {activeCharacter.shield.hardness} · BT{" "}
+                {activeCharacter.shield.brokenThreshold}
+              </div>
+            </div>
+            <div className="btn-row">
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Damage Shield"
+                onClick={() =>
+                  onUpdateCharacter({
+                    ...activeCharacter,
+                    shield: {
+                      ...activeCharacter.shield!,
+                      currentHp: Math.max(0, activeCharacter.shield!.currentHp - 1),
+                    },
+                  })
+                }
+              >
+                −
+              </button>
+              <button
+                type="button"
+                className="btn-icon"
+                aria-label="Repair Shield"
+                onClick={() =>
+                  onUpdateCharacter({
+                    ...activeCharacter,
+                    shield: {
+                      ...activeCharacter.shield!,
+                      currentHp: Math.min(
+                        activeCharacter.shield!.maxHp,
+                        activeCharacter.shield!.currentHp + 1
+                      ),
+                    },
+                  })
+                }
+              >
+                +
+              </button>
+              {activeCharacter.shield.currentHp < activeCharacter.shield.maxHp && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  onClick={() =>
+                    onUpdateCharacter({
+                      ...activeCharacter,
+                      shield: {
+                        ...activeCharacter.shield!,
+                        currentHp: activeCharacter.shield!.maxHp,
+                      },
+                    })
+                  }
+                >
+                  Repair
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+
+        {shieldEditing && (
+          <div className="stack-xs">
+            <div className="variant-row">
+              {SHIELD_PRESETS.map((preset) => (
+                <button
+                  key={preset.name}
+                  type="button"
+                  className="variant-pill"
+                  onClick={() => {
+                    setShieldName(preset.name);
+                    setShieldHardness(String(preset.hardness));
+                    setShieldMaxHp(String(preset.maxHp));
+                    setShieldBt(String(preset.brokenThreshold));
+                  }}
+                >
+                  {preset.name}
+                </button>
+              ))}
+            </div>
+            <input
+              className="input input-xs"
+              type="text"
+              placeholder="Shield name"
+              value={shieldName}
+              onChange={(e) => setShieldName(e.target.value)}
+            />
+            <div className="three-col">
+              <div>
+                <label className="field-label" htmlFor="sh-hard">Hardness</label>
+                <input
+                  id="sh-hard"
+                  className="input input-xs"
+                  type="number"
+                  min={0}
+                  value={shieldHardness}
+                  onChange={(e) => setShieldHardness(e.target.value)}
+                />
+              </div>
+              <div>
+                <label className="field-label" htmlFor="sh-hp">Max HP</label>
+                <input
+                  id="sh-hp"
+                  className="input input-xs"
+                  type="number"
+                  min={1}
+                  value={shieldMaxHp}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    setShieldMaxHp(val);
+                    const num = Number(val);
+                    if (!Number.isNaN(num) && num > 0) {
+                      setShieldBt(String(Math.floor(num / 2)));
+                    }
+                  }}
+                />
+              </div>
+              <div>
+                <label className="field-label" htmlFor="sh-bt">BT</label>
+                <input
+                  id="sh-bt"
+                  className="input input-xs"
+                  type="number"
+                  min={0}
+                  value={shieldBt}
+                  onChange={(e) => setShieldBt(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="btn-row-spread">
+              {activeCharacter.shield ? (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  onClick={() => {
+                    onUpdateCharacter({ ...activeCharacter, shield: undefined });
+                    setShieldEditing(false);
+                  }}
+                >
+                  Remove Shield
+                </button>
+              ) : (
+                <span />
+              )}
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                onClick={handleSaveShield}
+              >
+                Save Shield
+              </button>
+            </div>
+          </div>
+        )}
       </section>
 
       {/* Weapons / Strikes */}

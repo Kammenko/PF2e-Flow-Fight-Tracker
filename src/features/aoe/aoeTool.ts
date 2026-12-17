@@ -41,7 +41,7 @@ interface AoeToolRuntime {
   selectedTokenId: string | null;
   onPreviewUpdate?: (preview: AoeLivePreviewState) => void;
   onToolActiveChange?: (active: boolean) => void;
-  onCastCommitted?: (payload: SaveRequestPayload) => void;
+  onCastCommitted?: (payload: SaveRequestPayload, actionCost: 1 | 2 | 3) => void;
 }
 
 const runtime: AoeToolRuntime = {
@@ -477,7 +477,7 @@ export async function registerAoeTool(options: {
   playerId: string;
   onPreviewUpdate: (preview: AoeLivePreviewState) => void;
   onToolActiveChange?: (active: boolean) => void;
-  onCastCommitted: (payload: SaveRequestPayload) => void;
+  onCastCommitted: (payload: SaveRequestPayload, actionCost: 1 | 2 | 3) => void;
 }): Promise<() => void> {
   runtime.playerId = options.playerId;
   runtime.onPreviewUpdate = options.onPreviewUpdate;
@@ -604,7 +604,7 @@ export async function registerAoeTool(options: {
         }),
         broadcastSaveRequested(payload),
       ]);
-      runtime.onCastCommitted?.(payload);
+      runtime.onCastCommitted?.(payload, cfg.actionCost ?? 2);
 
       await OBR.notification.show(
         `${cfg.spellName}: sent ${caughtTargets.length} save request${caughtTargets.length === 1 ? "" : "s"} to GM.`,

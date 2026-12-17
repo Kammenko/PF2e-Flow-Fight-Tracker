@@ -59,6 +59,11 @@ import {
   type AoeLivePreviewState,
 } from "./features/aoe/aoeTool";
 import { getEffectiveConditions } from "./features/combat/conditions";
+import {
+  createFreshTurnEconomy,
+  spendActionPips,
+  type TurnEconomyState,
+} from "./features/combat/turnEconomy";
 import { PathbuilderPanel } from "./features/pathbuilder/PathbuilderPanel";
 import { CombatActionPanel } from "./features/combat/CombatActionPanel";
 import { GmSaveQueue } from "./features/gm/GmSaveQueue";
@@ -92,6 +97,9 @@ export function App() {
   >({});
   const [latestEventId, setLatestEventId] = useState<string | undefined>(undefined);
   const [feedbackOpen, setFeedbackOpen] = useState<boolean>(false);
+  const [turnEconomyByChar, setTurnEconomyByChar] = useState<
+    Record<string, TurnEconomyState>
+  >({});
   const [aoePreview, setAoePreview] = useState<AoeLivePreviewState>({
     squaresCount: 0,
     caughtTargets: [],
@@ -245,8 +253,18 @@ export function App() {
       playerId: obr.playerId,
       onPreviewUpdate: setAoePreview,
       onToolActiveChange: setIsAoeToolActive,
-      onCastCommitted: () => {
-        // Handled via broadcast subscription
+      onCastCommitted: (payload, actionCost) => {
+        const key = payload.casterCharacterKey || "default";
+        setTurnEconomyByChar((prev) => {
+          const cur = prev[key] ?? createFreshTurnEconomy();
+          return {
+            ...prev,
+            [key]: {
+              ...cur,
+              actionsUsed: spendActionPips(cur.actionsUsed, actionCost),
+            },
+          };
+        });
       },
     }).then((cleanup) => {
       cleanupAoeTool = cleanup;
@@ -875,6 +893,25 @@ export function App() {
     []
   );
 
+  const activeTurnEconomyKey = activeCharacter?.characterKey ?? "default";
+  const activeTurnEconomy: TurnEconomyState = useMemo(
+    () => turnEconomyByChar[activeTurnEconomyKey] ?? createFreshTurnEconomy(),
+    [turnEconomyByChar, activeTurnEconomyKey]
+  );
+
+  const handleUpdateTurnEconomy = useCallback(
+    (updater: (prev: TurnEconomyState) => TurnEconomyState) => {
+      setTurnEconomyByChar((prev) => {
+        const current = prev[activeTurnEconomyKey] ?? createFreshTurnEconomy();
+        return {
+          ...prev,
+          [activeTurnEconomyKey]: updater(current),
+        };
+      });
+    },
+    [activeTurnEconomyKey]
+  );
+
   const activeSessionBeatsCount = activeFightSession?.events.length ?? 0;
 
   return (
@@ -1013,6 +1050,8 @@ export function App() {
             onSelectActiveSession={handleSelectActiveSession}
             onCreateFightSession={handleCreateFightSession}
             activeCharacter={activeCharacter}
+            turnEconomy={activeTurnEconomy}
+            onUpdateTurnEconomy={handleUpdateTurnEconomy}
             selectedTarget={selectedTarget}
             sceneTokens={obr.sceneTokens}
             playerId={obr.playerId}

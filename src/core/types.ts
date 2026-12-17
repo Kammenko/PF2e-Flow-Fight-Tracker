@@ -46,6 +46,14 @@ export interface VisualProfile {
   updatedAt: number;
 }
 
+export interface ShieldState {
+  name: string;
+  hardness: number;
+  maxHp: number;
+  currentHp: number;
+  brokenThreshold: number;
+}
+
 export interface WeaponEntry {
   id: string;
   name: string;
@@ -57,6 +65,7 @@ export interface WeaponEntry {
   potencyRune: number;
   strikingRune: string;
   isRanged: boolean;
+  isAgile?: boolean;
   isStowed?: boolean;
   traits: string[];
 }
@@ -104,6 +113,7 @@ export interface CharacterSheet {
   ac: number;
   maxHp: number;
   currentHp: number;
+  shield?: ShieldState;
   focusPointsMax: number;
   weapons: WeaponEntry[];
   spellCasters: SpellCasterEntry[];
@@ -238,6 +248,7 @@ export interface ActiveAoeConfig {
   damageType?: string;
   rolledDamage?: number;
   includeCaster: boolean;
+  actionCost?: 1 | 2 | 3;
 }
 
 export interface PartyMemberRef {

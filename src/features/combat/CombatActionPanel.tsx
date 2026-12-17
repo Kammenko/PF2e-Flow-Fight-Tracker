@@ -13,6 +13,8 @@ import {
   Zap,
   Footprints,
   X,
+  Shield,
+  RotateCcw,
 } from "lucide-react";
 import { DEGREE_META } from "../../core/constants";
 import type {
@@ -58,6 +60,19 @@ import {
   TACTICAL_ACTIONS,
   type ReactionPreset,
 } from "./conditions";
+import {
+  ATTACK_TRAIT_TACTICAL_IDS,
+  computeMapTiers,
+  computeShieldBlock,
+  createFreshTurnEconomy,
+  formatSignedBonus,
+  getActiveMapTierIndex,
+  isShieldBroken,
+  parseSpellActionCost,
+  spendActionPips,
+  toggleActionPip,
+  type TurnEconomyState,
+} from "./turnEconomy";
 
 type ActionMode = "weapon" | "spell_attack" | "aoe";
 
@@ -68,6 +83,8 @@ interface CombatActionPanelProps {
   onSelectActiveSession: (sessionId: string) => void;
   onCreateFightSession: (name: string, setting?: string) => void;
   activeCharacter: CharacterSheet | null;
+  turnEconomy: TurnEconomyState;
+  onUpdateTurnEconomy: (updater: (prev: TurnEconomyState) => TurnEconomyState) => void;
   selectedTarget: TokenRef | null;
   sceneTokens: TokenRef[];
   playerId: string;
@@ -98,6 +115,8 @@ export function CombatActionPanel({
   onSelectActiveSession,
   onCreateFightSession,
   activeCharacter,
+  turnEconomy,
+  onUpdateTurnEconomy,
   selectedTarget,
   sceneTokens,
   playerId,
@@ -130,6 +149,8 @@ export function CombatActionPanel({
   const [isReaction, setIsReaction] = useState<boolean>(false);
   const [reactionPreset, setReactionPreset] = useState<ReactionPreset>("Reactive Strike");
   const [gearDrawerOpen, setGearDrawerOpen] = useState<boolean>(false);
+  const [shieldBlockOpen, setShieldBlockOpen] = useState<boolean>(false);
+  const [incomingBlockDamage, setIncomingBlockDamage] = useState<string>("");
 
   // AoE configuration state
   const [aoeSpellName, setAoeSpellName] = useState<string>("Fireball");
@@ -207,6 +228,9 @@ export function CombatActionPanel({
   const buildCurrentAoeConfig = useCallback((): ActiveAoeConfig => {
     const parsedDc = aoeSaveDc.trim() ? Number(aoeSaveDc) : undefined;
     const parsedDmg = aoeRolledDamage.trim() ? Number(aoeRolledDamage) : undefined;
+    const meta = lookupSpellMetadata(aoeSpellName);
+    const variant = meta?.variants?.[selectedVariantIdx];
+    const actionCost = parseSpellActionCost(meta?.actions, variant?.actions);
 
     return {
       casterCharacterKey: activeCharacter?.characterKey ?? "unknown",
@@ -222,6 +246,7 @@ export function CombatActionPanel({
       rolledDamage:
         parsedDmg !== undefined && !Number.isNaN(parsedDmg) ? parsedDmg : undefined,
       includeCaster,
+      actionCost,
     };
   }, [
     activeCharacter,
@@ -235,6 +260,7 @@ export function CombatActionPanel({
     aoeDamageType,
     aoeRolledDamage,
     includeCaster,
+    selectedVariantIdx,
   ]);
 
   // Dynamically sync AoE settings into the OBR tool whenever any AoE parameter changes
@@ -330,11 +356,75 @@ export function CombatActionPanel({
   const handleSelectReactionPreset = (preset: ReactionPreset) => {
     setReactionPreset(preset);
     setSelectedTacticalId(null);
-    if (preset === "Shield Block" || preset === "Nimble Dodge") {
+    if (preset === "Shield Block") {
       setCustomActionName(preset);
+      if (activeCharacter?.shield) {
+        setShieldBlockOpen(true);
+      }
+    } else if (preset === "Nimble Dodge") {
+      setCustomActionName(preset);
+      setShieldBlockOpen(false);
     } else if (preset === "Custom") {
       setCustomActionName("");
+      setShieldBlockOpen(false);
+    } else {
+      setShieldBlockOpen(false);
     }
+  };
+
+  const handleApplyShieldBlock = () => {
+    const shield = activeCharacter?.shield;
+    if (!activeCharacter || !shield) return;
+    const incoming = Number(incomingBlockDamage);
+    if (Number.isNaN(incoming) || incoming <= 0) return;
+
+    const { prevented, overflow } = computeShieldBlock(incoming, shield.hardness);
+    const nextCharHp = Math.max(0, activeCharacter.currentHp - overflow);
+    const nextShieldHp = Math.max(0, shield.currentHp - overflow);
+
+    const updatedSheet: CharacterSheet = {
+      ...activeCharacter,
+      currentHp: nextCharHp,
+      shield: {
+        ...shield,
+        currentHp: nextShieldHp,
+      },
+    };
+    onUpdateCharacter(updatedSheet);
+
+    onUpdateTurnEconomy((prev) => ({
+      ...prev,
+      reactionUsed: true,
+    }));
+
+    const actorConditions = getEffectiveConditions(updatedSheet);
+    const brokenNote =
+      nextShieldHp <= shield.brokenThreshold ? " · Shield BROKEN!" : "";
+
+    const event: CombatEvent = {
+      id: crypto.randomUUID(),
+      timestamp: Date.now(),
+      kind: "tactical_action",
+      actorCharacterKey: activeCharacter.characterKey,
+      actorName: activeCharacter.name,
+      actionName: `Shield Block (${shield.name})`,
+      targetName: activeCharacter.name,
+      damage: overflow,
+      conditions: nextShieldHp <= shield.brokenThreshold ? ["Shield Broken"] : undefined,
+      notes: `Blocked ${incoming} incoming dmg (Hardness ${shield.hardness} prevented ${prevented}; Char & Shield each took ${overflow} dmg)${brokenNote}`,
+      isReaction: true,
+      triggeredByEventId: latestEventId,
+      actorConditions: actorConditions.length > 0 ? actorConditions : undefined,
+      isHighlight: true,
+    };
+
+    onLogCombatEvent(event);
+    setLastLoggedBanner(
+      `↺ Shield Block: prevented ${prevented} dmg · ${activeCharacter.name} (${nextCharHp}/${activeCharacter.maxHp}) & ${shield.name} (${nextShieldHp}/${shield.maxHp}) each took ${overflow} dmg.${brokenNote}`
+    );
+    setIncomingBlockDamage("");
+    setShieldBlockOpen(false);
+    setIsReaction(false);
   };
 
   const handleLogStandaloneStride = () => {
@@ -356,6 +446,11 @@ export function CombatActionPanel({
     };
 
     onLogCombatEvent(event);
+    onUpdateTurnEconomy((prev) =>
+      isReaction
+        ? { ...prev, reactionUsed: true }
+        : { ...prev, actionsUsed: spendActionPips(prev.actionsUsed, 1) }
+    );
     onConsumePendingMovement();
     setIsReaction(false);
     setLastLoggedBanner(`${event.actorName}: ${pendingMovement.summary}`);
@@ -471,6 +566,27 @@ export function CombatActionPanel({
       onConsumePendingMovement();
     }
 
+    // Spend action/reaction pips & increment MAP (Reactions never suffer/contribute to MAP)
+    const actionCost = selectedTactical
+      ? 1
+      : mode === "weapon"
+      ? 1
+      : parseSpellActionCost(spellAttackMeta?.actions);
+
+    const incrementsMap =
+      !isReaction &&
+      (kind === "weapon_strike" ||
+        kind === "spell_attack" ||
+        (selectedTactical !== null && ATTACK_TRAIT_TACTICAL_IDS.has(selectedTactical.id)));
+
+    onUpdateTurnEconomy((prev) => ({
+      actionsUsed: isReaction
+        ? prev.actionsUsed
+        : spendActionPips(prev.actionsUsed, actionCost),
+      reactionUsed: isReaction ? true : prev.reactionUsed,
+      attacksThisTurn: incrementsMap ? prev.attacksThisTurn + 1 : prev.attacksThisTurn,
+    }));
+
     const condBanner = conditions ? ` [${conditions.join(", ")}]` : "";
     const reactPrefix = isReaction ? "⚡ " : "";
     setLastLoggedBanner(
@@ -555,6 +671,10 @@ export function CombatActionPanel({
       broadcastSaveRequested(payload),
     ]);
     onAoeCastSimulated?.(payload);
+    onUpdateTurnEconomy((prev) => ({
+      ...prev,
+      actionsUsed: spendActionPips(prev.actionsUsed, config.actionCost ?? 2),
+    }));
     setLastLoggedBanner(
       `Broadcast CAST_FLASH & SAVE_REQUESTED for ${config.spellName} (${caughtTargets.length} targets caught).`
     );
@@ -573,6 +693,57 @@ export function CombatActionPanel({
           onCreateSession={onCreateFightSession}
         />
       )}
+
+      {/* 3-Action Pip Bar (◆ ◆ ◆) + Reaction (↺) + End Turn */}
+      <div className="turn-bar" aria-label="Turn action economy">
+        <div className="turn-pips">
+          {([0, 1, 2] as const).map((idx) => {
+            const spent = turnEconomy.actionsUsed[idx];
+            return (
+              <button
+                key={idx}
+                type="button"
+                className={`pip-action ${spent ? "pip-action-spent" : ""}`}
+                aria-pressed={spent}
+                aria-label={`Action ${idx + 1} (${spent ? "spent" : "available"})`}
+                title={`Action ${idx + 1} — click to toggle`}
+                onClick={() =>
+                  onUpdateTurnEconomy((prev) => ({
+                    ...prev,
+                    actionsUsed: toggleActionPip(prev.actionsUsed, idx),
+                  }))
+                }
+              >
+                ◆
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            className={`pip-reaction ${turnEconomy.reactionUsed ? "pip-reaction-spent" : ""}`}
+            aria-pressed={turnEconomy.reactionUsed}
+            aria-label={`Reaction (${turnEconomy.reactionUsed ? "spent" : "available"})`}
+            title="Reaction (↺) — click to toggle"
+            onClick={() =>
+              onUpdateTurnEconomy((prev) => ({
+                ...prev,
+                reactionUsed: !prev.reactionUsed,
+              }))
+            }
+          >
+            ↺
+          </button>
+        </div>
+
+        <button
+          type="button"
+          className="btn btn-secondary btn-xs"
+          onClick={() => onUpdateTurnEconomy(() => createFreshTurnEconomy())}
+          title="Reset all 3 action pips, Reaction (↺), and MAP strike counter"
+        >
+          <RotateCcw size={11} /> End Turn
+        </button>
+      </div>
 
       {/* Mode Selector */}
       <div className="segmented">
@@ -636,6 +807,94 @@ export function CombatActionPanel({
           onUpdateCharacter={onUpdateCharacter}
           compact
         />
+      )}
+
+      {/* Compact Shield Status Strip + Inline Shield Block Math */}
+      {activeCharacter?.shield && (
+        <div
+          className={`shield-strip ${
+            isShieldBroken(activeCharacter.shield) ? "shield-strip-broken" : ""
+          }`}
+        >
+          <div className="shield-strip-row">
+            <div className="shield-strip-meta">
+              <Shield size={12} />
+              <strong>
+                {activeCharacter.shield.name}: {activeCharacter.shield.currentHp}/
+                {activeCharacter.shield.maxHp}
+              </strong>
+              <span className="row-sub">
+                · H {activeCharacter.shield.hardness} · BT{" "}
+                {activeCharacter.shield.brokenThreshold}
+              </span>
+              {isShieldBroken(activeCharacter.shield) && (
+                <span className="pill pill-danger">BROKEN</span>
+              )}
+            </div>
+            <button
+              type="button"
+              className={`btn btn-xs ${
+                shieldBlockOpen ? "btn-primary" : "btn-secondary"
+              }`}
+              onClick={() => setShieldBlockOpen((v) => !v)}
+              title="Open Shield Block reaction damage calculator"
+            >
+              ↺ Shield Block
+            </button>
+          </div>
+
+          {shieldBlockOpen && (() => {
+            const shield = activeCharacter.shield!;
+            const parsedIncoming = Number(incomingBlockDamage);
+            const hasValidDmg =
+              incomingBlockDamage.trim() !== "" &&
+              !Number.isNaN(parsedIncoming) &&
+              parsedIncoming > 0;
+            const preview = hasValidDmg
+              ? computeShieldBlock(parsedIncoming, shield.hardness)
+              : null;
+
+            return (
+              <div className="shield-block-box">
+                <div className="shield-block-row">
+                  <input
+                    className="input input-xs"
+                    type="number"
+                    min={1}
+                    placeholder="Incoming damage"
+                    value={incomingBlockDamage}
+                    onChange={(e) => setIncomingBlockDamage(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && hasValidDmg) {
+                        handleApplyShieldBlock();
+                      }
+                    }}
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    disabled={!hasValidDmg}
+                    onClick={handleApplyShieldBlock}
+                  >
+                    Apply Block
+                  </button>
+                </div>
+                {preview && (
+                  <div className="row-sub">
+                    Prevented {preview.prevented} ·{" "}
+                    <strong>
+                      Char takes {preview.overflow} dmg · Shield takes {preview.overflow}{" "}
+                      dmg
+                    </strong>
+                    {shield.currentHp - preview.overflow <= shield.brokenThreshold &&
+                      " (Breaks shield!)"}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </div>
       )}
 
       {lastLoggedBanner && (
@@ -812,20 +1071,61 @@ export function CombatActionPanel({
                     />
                   ) : activeCharacter && activeCharacter.weapons.length > 0 ? (
                     readyWeapons.length > 0 ? (
-                      <select
-                        id="weapon-select"
-                        className="select"
-                        value={selectedWeaponId}
-                        onChange={(e) => setSelectedWeaponId(e.target.value)}
-                      >
-                        {readyWeapons.map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {w.display} (+{w.attackBonus} · {w.damageDie}
-                            {w.damageBonus >= 0 ? `+${w.damageBonus}` : w.damageBonus}{" "}
-                            {w.damageType})
-                          </option>
-                        ))}
-                      </select>
+                      <>
+                        <select
+                          id="weapon-select"
+                          className="select"
+                          value={selectedWeaponId}
+                          onChange={(e) => setSelectedWeaponId(e.target.value)}
+                        >
+                          {readyWeapons.map((w) => (
+                            <option key={w.id} value={w.id}>
+                              {w.display} (+{w.attackBonus} · {w.damageDie}
+                              {w.damageBonus >= 0 ? `+${w.damageBonus}` : w.damageBonus}{" "}
+                              {w.damageType})
+                            </option>
+                          ))}
+                        </select>
+                        {(() => {
+                          const selectedWeapon = readyWeapons.find(
+                            (w) => w.id === selectedWeaponId
+                          );
+                          if (!selectedWeapon) return null;
+                          const agile = Boolean(selectedWeapon.isAgile);
+                          const tiers = computeMapTiers(
+                            selectedWeapon.attackBonus,
+                            agile
+                          );
+                          const activeTier = isReaction
+                            ? 0
+                            : getActiveMapTierIndex(turnEconomy.attacksThisTurn);
+                          const labels = ["1st", "2nd", "3rd"];
+
+                          return (
+                            <div className="map-bar" aria-label="Multiple Attack Penalty">
+                              <div className="map-tiers">
+                                {tiers.map((bonus, idx) => (
+                                  <span
+                                    key={labels[idx]}
+                                    className={`map-tier ${
+                                      idx === activeTier ? "map-tier-active" : ""
+                                    }`}
+                                  >
+                                    {labels[idx]} {formatSignedBonus(bonus)}
+                                  </span>
+                                ))}
+                              </div>
+                              <span className="pill">
+                                {isReaction
+                                  ? "No MAP (↺)"
+                                  : agile
+                                  ? "Agile (−4/−8)"
+                                  : "MAP (−5/−10)"}
+                              </span>
+                            </div>
+                          );
+                        })()}
+                      </>
                     ) : (
                       <div className="empty-state-inline">
                         All weapons are stowed. Click <strong>Draw / Stow</strong> above

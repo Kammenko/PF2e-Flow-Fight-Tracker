@@ -2,6 +2,7 @@ import type {
   CharacterSheet,
   FocusSpellGroup,
   SheetKind,
+  ShieldState,
   SpellCasterEntry,
   SpellRankGroup,
   WeaponEntry,
@@ -34,7 +35,13 @@ interface RawPathbuilderBuild {
   };
   acTotal?: {
     acTotal?: number;
+    shieldBonus?: number | null;
   };
+  armor?: Array<{
+    name?: string;
+    display?: string;
+    worn?: boolean;
+  }>;
   equipmentContainers?: Record<
     string,
     {
@@ -140,6 +147,93 @@ function computeMaxHp(build: RawPathbuilderBuild, level: number): number {
   return Math.max(1, ancestryHp + (classHp + conMod + bonusPerLevel) * level + bonusHp);
 }
 
+const KNOWN_AGILE_WEAPONS = [
+  "fist",
+  "dagger",
+  "shortsword",
+  "hatchet",
+  "kukri",
+  "gauntlet",
+  "knuckle duster",
+  "starknife",
+  "sai",
+  "katar",
+  "light hammer",
+  "light mace",
+  "light pick",
+  "main-gauche",
+  "nightstick",
+  "sawtooth saber",
+  "kama",
+  "shuriken",
+  "dart",
+  "wakizashi",
+  "dogslicer",
+  "filcher's fork",
+  "clan dagger",
+  "claw",
+  "talon",
+  "karambit",
+  "knuckle",
+];
+
+function detectIsAgile(name: string, display: string, traits: string[]): boolean {
+  if (traits.some((t) => t.toLowerCase().includes("agile"))) {
+    return true;
+  }
+  const combined = `${name} ${display}`.toLowerCase();
+  return KNOWN_AGILE_WEAPONS.some((kw) => combined.includes(kw));
+}
+
+function buildShieldFromName(rawName: string): ShieldState {
+  const lower = rawName.toLowerCase();
+  if (lower.includes("sturdy")) {
+    if (lower.includes("supreme")) return { name: rawName, hardness: 20, maxHp: 160, currentHp: 160, brokenThreshold: 80 };
+    if (lower.includes("major")) return { name: rawName, hardness: 17, maxHp: 136, currentHp: 136, brokenThreshold: 68 };
+    if (lower.includes("greater")) return { name: rawName, hardness: 15, maxHp: 120, currentHp: 120, brokenThreshold: 60 };
+    if (lower.includes("moderate")) return { name: rawName, hardness: 13, maxHp: 104, currentHp: 104, brokenThreshold: 52 };
+    if (lower.includes("lesser")) return { name: rawName, hardness: 10, maxHp: 80, currentHp: 80, brokenThreshold: 40 };
+    return { name: rawName, hardness: 8, maxHp: 64, currentHp: 64, brokenThreshold: 32 };
+  }
+  if (lower.includes("buckler")) {
+    return { name: rawName, hardness: 3, maxHp: 6, currentHp: 6, brokenThreshold: 3 };
+  }
+  if (lower.includes("wooden")) {
+    return { name: rawName, hardness: 3, maxHp: 12, currentHp: 12, brokenThreshold: 6 };
+  }
+  if (lower.includes("fortress")) {
+    return { name: rawName, hardness: 6, maxHp: 24, currentHp: 24, brokenThreshold: 12 };
+  }
+  if (lower.includes("tower")) {
+    return { name: rawName, hardness: 5, maxHp: 20, currentHp: 20, brokenThreshold: 10 };
+  }
+  return { name: rawName, hardness: 5, maxHp: 20, currentHp: 20, brokenThreshold: 10 };
+}
+
+function detectShieldFromBuild(build: RawPathbuilderBuild): ShieldState | undefined {
+  if (Array.isArray(build.equipment)) {
+    for (const tuple of build.equipment) {
+      if (!Array.isArray(tuple) || typeof tuple[0] !== "string") continue;
+      const itemName = tuple[0].trim();
+      if (/\b(shield|buckler)\b/i.test(itemName)) {
+        return buildShieldFromName(itemName);
+      }
+    }
+  }
+  if (Array.isArray(build.armor)) {
+    for (const a of build.armor) {
+      const aName = (a.display ?? a.name ?? "").trim();
+      if (/\b(shield|buckler)\b/i.test(aName)) {
+        return buildShieldFromName(aName);
+      }
+    }
+  }
+  if (typeof build.acTotal?.shieldBonus === "number" && build.acTotal.shieldBonus > 0) {
+    return buildShieldFromName("Steel Shield");
+  }
+  return undefined;
+}
+
 function normalizeSpellGroups(
   groups: Array<{ spellLevel?: number; list?: string[] }> | undefined
 ): SpellRankGroup[] {
@@ -241,6 +335,7 @@ export function parsePathbuilderJson(
           !carriedEquipNames.has(nameKey) &&
           !carriedEquipNames.has(displayKey);
 
+        const traits = Array.isArray(w.traits) ? w.traits : [];
         return {
           id: `${characterKey}-w-${idx}`,
           name: wName,
@@ -252,8 +347,9 @@ export function parsePathbuilderJson(
           potencyRune: typeof w.pot === "number" ? w.pot : 0,
           strikingRune: w.str?.trim() || "",
           isRanged: Boolean(w.isRanged),
+          isAgile: detectIsAgile(wName, wDisplay, traits),
           isStowed: explicitStowed || equipmentStowed,
-          traits: Array.isArray(w.traits) ? w.traits : [],
+          traits,
         };
       })
     : [];
@@ -348,6 +444,7 @@ export function parsePathbuilderJson(
     ac,
     maxHp,
     currentHp: nextCurrentHp,
+    shield: existing?.shield ?? detectShieldFromBuild(build),
     focusPointsMax,
     weapons,
     spellCasters,

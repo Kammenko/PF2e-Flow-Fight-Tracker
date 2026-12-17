@@ -52,6 +52,9 @@ https://kammenko.github.io/PF2e-Flow-Fight-Tracker/manifest.json
 
 ### 5. Physical-Dice Combat Loop, Reactions, Tactical Actions & Auto-Movement (`Combat` Tab & OBR Context Menu)
 - Registers a `CHARACTER`-layer token context menu item: **"Log Attack / Spell on Target"**—clicking a token opens the popover with that target pre-selected.
+- **3-Action Pip Bar (`◆ ◆ ◆`), Reaction (`↺`) & End Turn:** Clickable action/reaction pips at the top of `Combat` auto-spend on Strikes/Tactical Actions (1 pip), Spells (default 2, or 1/2/3 from variable-action variants like `Qi Blast 1A/2A/3A` or `Heal 1A/2A/3A`), and Reactions (`↺`); **End Turn** resets all pips, `↺`, and the turn's MAP counter.
+- **Live MAP (Multiple Attack Penalty):** Auto-detects `isAgile` from weapon traits or PF2e agile weapon names and displays highlighted `1st / 2nd / 3rd` bonuses (`-5 / -10` standard, `-4 / -8` Agile), advancing on Weapon Strikes, Spell Attacks, and Attack-trait Tactical Actions (`Trip`, `Grapple`, `Shove`) while skipping Reactions.
+- **Shield HP & Shield Block Calculator:** Auto-populates shields from Pathbuilder (`Steel Shield`, `Wooden Shield`, `Buckler`, `Sturdy Shield`, etc.) with manual editing on `Sheet`, shows a compact **Shield Status Strip** (`HP / Hardness / BT / BROKEN`) in `Combat`, and calculates/applies `Shield Block` (`prevented`, `overflow` deducted from both Character HP and Shield HP, spends `↺`, and logs a Flow reaction beat).
 - **Ready Weapon Dropdown + Inline Draw/Stow:** Attack dropdown lists only non-stowed weapons; a compact **Draw / Stow** strip right above it lets players draw or stow weapons mid-combat in 1 tap.
 - **Automatic Movement & Staging Capture (`movementTracker.ts`):** Watches visible `CHARACTER` image token drags (`!item.attachedTo`, debounced 600ms), measures exact PF2e 5-10-5 distance, detects 5-ft melee adjacency (e.g. `"Moved 25 ft into melee with Undead"`), shows a dismissible pill with standalone **Stride** logging, and automatically attaches `movementContext` to the next Strike/Spell/Tactical Action.
 - **Reactions & Off-Turn Interrupts:** Compact **⚡ Reaction** toggle with quick presets (`Reactive Strike`, `Shield Block`, `Nimble Dodge`, `Custom`) that links `triggeredByEventId` to the latest logged combat beat.
@@ -116,6 +119,7 @@ src/
       ConditionChips.tsx                 # Toggleable condition chips + auto-derived Bloodied badge
       FightSessionBar.tsx                # Active fight selector & inline New Fight creator
       conditions.ts                      # PF2e conditions, Reaction presets & Tactical action rules
+      turnEconomy.ts                     # Pure 3-action pips, Agile/Standard MAP & Shield Block math
     feedback/
       FeedbackDrawer.tsx                 # Anonymous Supabase feedback modal + pre-filled GitHub Issue fallback
     gm/
