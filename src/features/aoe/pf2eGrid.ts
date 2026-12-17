@@ -1,0 +1,481 @@
+import type {
+  AoeShape,
+  AoeSpatialSummary,
+  TokenRef,
+} from "../../core/types";
+
+export interface GridCoord {
+  x: number;
+  y: number;
+}
+
+export type EightDirection = "N" | "NE" | "E" | "SE" | "S" | "SW" | "W" | "NW";
+
+export interface TokenFootprint {
+  minX: number;
+  minY: number;
+  maxX: number;
+  maxY: number;
+  cells: GridCoord[];
+}
+
+export interface AoeComputationResult {
+  cells: GridCoord[];
+  originGrid: GridCoord;
+  direction?: EightDirection;
+  missingCasterToken?: boolean;
+}
+
+/**
+ * Exact PF2e 5-10-5 alternating diagonal grid distance in feet.
+ * Every 2nd diagonal costs 10 ft instead of 5 ft:
+ *   distance = (max(|dx|, |dy|) + floor(min(|dx|, |dy|) / 2)) * 5
+ */
+export function pf2eDistanceFt(dx: number, dy: number): number {
+  const adx = Math.abs(dx);
+  const ady = Math.abs(dy);
+  const dMin = Math.min(adx, ady);
+  const dMax = Math.max(adx, ady);
+  return (dMax + Math.floor(dMin / 2)) * 5;
+}
+
+export function worldToGridCell(worldX: number, worldY: number, dpi: number): GridCoord {
+  return {
+    x: Math.floor(worldX / dpi),
+    y: Math.floor(worldY / dpi),
+  };
+}
+
+export function worldToGridIntersection(
+  worldX: number,
+  worldY: number,
+  dpi: number
+): GridCoord {
+  return {
+    x: Math.round(worldX / dpi),
+    y: Math.round(worldY / dpi),
+  };
+}
+
+/**
+ * Computes all grid cells occupied by a token (1x1 Medium/Small, 2x2 Large, etc.).
+ */
+export function getTokenFootprint(token: TokenRef, dpi: number): TokenFootprint {
+  const w = Math.max(1, token.gridSize?.width ?? 1);
+  const h = Math.max(1, token.gridSize?.height ?? 1);
+
+  const minX =
+    w === 1
+      ? Math.floor(token.position.x / dpi)
+      : Math.round(token.position.x / dpi - w / 2);
+  const minY =
+    h === 1
+      ? Math.floor(token.position.y / dpi)
+      : Math.round(token.position.y / dpi - h / 2);
+  const maxX = minX + w - 1;
+  const maxY = minY + h - 1;
+
+  const cells: GridCoord[] = [];
+  for (let x = minX; x <= maxX; x++) {
+    for (let y = minY; y <= maxY; y++) {
+      cells.push({ x, y });
+    }
+  }
+
+  return { minX, minY, maxX, maxY, cells };
+}
+
+function makeSingleCellFootprint(cell: GridCoord): TokenFootprint {
+  return {
+    minX: cell.x,
+    minY: cell.y,
+    maxX: cell.x,
+    maxY: cell.y,
+    cells: [cell],
+  };
+}
+
+function isInsideFootprint(gx: number, gy: number, fp: TokenFootprint): boolean {
+  return gx >= fp.minX && gx <= fp.maxX && gy >= fp.minY && gy <= fp.maxY;
+}
+
+/**
+ * Snaps a direction vector (dx, dy) in screen/world coordinates (Y+ = South)
+ * to one of the 8 PF2e compass directions.
+ */
+export function snapToEightDirection(dx: number, dy: number): EightDirection {
+  if (dx === 0 && dy === 0) return "E";
+  const angleDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
+  const normalized = (angleDeg + 360) % 360;
+  const sector = Math.round(normalized / 45) % 8;
+  const dirs: EightDirection[] = ["E", "SE", "S", "SW", "W", "NW", "N", "NE"];
+  return dirs[sector];
+}
+
+/**
+ * PF2e Burst: snaps to a grid intersection (ix, iy) and expands by radiusFt
+ * in 5-10-5 squares. (e.g. 5-ft = 4 sq, 10-ft = 12 sq, 20-ft = 44 sq).
+ */
+export function computeBurstSquares(
+  intersection: GridCoord,
+  radiusFt: number
+): GridCoord[] {
+  const maxStep = Math.ceil(radiusFt / 5);
+  const cells: GridCoord[] = [];
+
+  for (let gx = intersection.x - maxStep; gx < intersection.x + maxStep; gx++) {
+    for (let gy = intersection.y - maxStep; gy < intersection.y + maxStep; gy++) {
+      const dx = gx >= intersection.x ? gx - intersection.x + 1 : intersection.x - gx;
+      const dy = gy >= intersection.y ? gy - intersection.y + 1 : intersection.y - gy;
+      if (pf2eDistanceFt(dx, dy) <= radiusFt) {
+        cells.push({ x: gx, y: gy });
+      }
+    }
+  }
+
+  return cells;
+}
+
+/**
+ * PF2e Cone: originates strictly outward from the caster's space in 8 directions.
+ * - Orthogonal: first square shares an edge with caster's space (|lat| <= f - 1).
+ * - Diagonal: first square touches a corner of caster's space (dx >= 1, dy >= 1).
+ * Never overlaps the caster's own square(s).
+ */
+export function computeConeSquares(
+  casterOrigin: GridCoord | TokenFootprint,
+  direction: EightDirection,
+  sizeFt: number
+): GridCoord[] {
+  const fp =
+    "cells" in casterOrigin ? casterOrigin : makeSingleCellFootprint(casterOrigin);
+  const maxStep = Math.ceil(sizeFt / 5);
+  const cells: GridCoord[] = [];
+  const seen = new Set<string>();
+
+  const addCell = (gx: number, gy: number) => {
+    if (isInsideFootprint(gx, gy, fp)) return;
+    const key = `${gx},${gy}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      cells.push({ x: gx, y: gy });
+    }
+  };
+
+  const diagConfig: Partial<
+    Record<EightDirection, { sx: number; sy: number; ax: number; ay: number }>
+  > = {
+    NE: { sx: 1, sy: -1, ax: fp.maxX, ay: fp.minY },
+    SE: { sx: 1, sy: 1, ax: fp.maxX, ay: fp.maxY },
+    SW: { sx: -1, sy: 1, ax: fp.minX, ay: fp.maxY },
+    NW: { sx: -1, sy: -1, ax: fp.minX, ay: fp.minY },
+  };
+
+  const diag = diagConfig[direction];
+  if (diag) {
+    for (let dx = 1; dx <= maxStep; dx++) {
+      for (let dy = 1; dy <= maxStep; dy++) {
+        if (pf2eDistanceFt(dx, dy) <= sizeFt) {
+          addCell(diag.ax + diag.sx * dx, diag.ay + diag.sy * dy);
+        }
+      }
+    }
+    return cells;
+  }
+
+  // Orthogonal cone: shoots outward from the facing edge of the caster's space.
+  // First square shares an edge with the token space (|lat| <= f - 1 for 90-deg fan).
+  const midX = Math.floor((fp.minX + fp.maxX) / 2);
+  const midY = Math.floor((fp.minY + fp.maxY) / 2);
+
+  for (let f = 1; f <= maxStep; f++) {
+    const maxLat = f - 1;
+    for (let lat = -maxLat; lat <= maxLat; lat++) {
+      if (pf2eDistanceFt(f, Math.abs(lat)) <= sizeFt) {
+        switch (direction) {
+          case "E":
+            addCell(fp.maxX + f, midY + lat);
+            break;
+          case "W":
+            addCell(fp.minX - f, midY + lat);
+            break;
+          case "S":
+            addCell(midX + lat, fp.maxY + f);
+            break;
+          case "N":
+            addCell(midX + lat, fp.minY - f);
+            break;
+        }
+      }
+    }
+  }
+
+  return cells;
+}
+
+/**
+ * PF2e Emanation: radiates outward from every side of the caster's token space
+ * in 5-10-5 squares, with an optional includeCaster toggle.
+ */
+export function computeEmanationSquares(
+  casterOrigin: GridCoord | TokenFootprint,
+  radiusFt: number,
+  includeCaster: boolean
+): GridCoord[] {
+  const fp =
+    "cells" in casterOrigin ? casterOrigin : makeSingleCellFootprint(casterOrigin);
+  const maxStep = Math.ceil(radiusFt / 5);
+  const cells: GridCoord[] = [];
+
+  for (let gx = fp.minX - maxStep; gx <= fp.maxX + maxStep; gx++) {
+    for (let gy = fp.minY - maxStep; gy <= fp.maxY + maxStep; gy++) {
+      const inside = isInsideFootprint(gx, gy, fp);
+      if (inside) {
+        if (includeCaster) {
+          cells.push({ x: gx, y: gy });
+        }
+        continue;
+      }
+
+      // PF2e emanation measures outward from the nearest square of the caster's space
+      const dx = gx < fp.minX ? fp.minX - gx : gx > fp.maxX ? gx - fp.maxX : 0;
+      const dy = gy < fp.minY ? fp.minY - gy : gy > fp.maxY ? gy - fp.maxY : 0;
+      if (pf2eDistanceFt(dx, dy) <= radiusFt) {
+        cells.push({ x: gx, y: gy });
+      }
+    }
+  }
+
+  return cells;
+}
+
+/**
+ * PF2e Line: 5-ft wide supercover grid trace originating strictly from the caster's
+ * token space outward toward targetWorld, extending up to lengthFt in 5-10-5 distance.
+ * Never includes the caster's own square(s).
+ */
+export function computeLineSquares(
+  casterOrigin: GridCoord | TokenFootprint,
+  targetWorld: { x: number; y: number },
+  dpi: number,
+  lengthFt: number
+): GridCoord[] {
+  const fp =
+    "cells" in casterOrigin ? casterOrigin : makeSingleCellFootprint(casterOrigin);
+
+  const startX = (fp.minX + fp.maxX + 1) / 2;
+  const startY = (fp.minY + fp.maxY + 1) / 2;
+  const endX = targetWorld.x / dpi;
+  const endY = targetWorld.y / dpi;
+
+  let vx = endX - startX;
+  let vy = endY - startY;
+  const len = Math.hypot(vx, vy);
+  if (len < 1e-6) {
+    vx = 1;
+    vy = 0;
+  } else {
+    vx /= len;
+    vy /= len;
+  }
+
+  const maxCells = Math.ceil(lengthFt / 5) + 4;
+  const cells: GridCoord[] = [];
+  const seen = new Set<string>();
+
+  const stepX = vx > 0 ? 1 : vx < 0 ? -1 : 0;
+  const stepY = vy > 0 ? 1 : vy < 0 ? -1 : 0;
+
+  const tDeltaX = stepX !== 0 ? Math.abs(1 / vx) : Number.POSITIVE_INFINITY;
+  const tDeltaY = stepY !== 0 ? Math.abs(1 / vy) : Number.POSITIVE_INFINITY;
+
+  let cx = Math.floor(startX);
+  let cy = Math.floor(startY);
+
+  const nextBoundaryX = stepX > 0 ? cx + 1 : cx;
+  const nextBoundaryY = stepY > 0 ? cy + 1 : cy;
+
+  let tMaxX =
+    stepX !== 0 ? Math.abs((nextBoundaryX - startX) / vx) : Number.POSITIVE_INFINITY;
+  let tMaxY =
+    stepY !== 0 ? Math.abs((nextBoundaryY - startY) / vy) : Number.POSITIVE_INFINITY;
+
+  const EPS = 1e-6;
+
+  const distFromFootprintFt = (gx: number, gy: number): number => {
+    const dx = gx < fp.minX ? fp.minX - gx : gx > fp.maxX ? gx - fp.maxX : 0;
+    const dy = gy < fp.minY ? fp.minY - gy : gy > fp.maxY ? gy - fp.maxY : 0;
+    return pf2eDistanceFt(dx, dy);
+  };
+
+  const pushIfValid = (gx: number, gy: number): boolean => {
+    if (isInsideFootprint(gx, gy, fp)) return true;
+    if (distFromFootprintFt(gx, gy) > lengthFt) {
+      return false;
+    }
+    const key = `${gx},${gy}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      cells.push({ x: gx, y: gy });
+    }
+    return true;
+  };
+
+  for (let i = 0; i < maxCells * 3; i++) {
+    if (Math.abs(tMaxX - tMaxY) < EPS) {
+      const nx = cx + stepX;
+      const ny = cy + stepY;
+      // Only include supercover corner neighbors that are outside the caster's space
+      pushIfValid(nx, cy);
+      pushIfValid(cx, ny);
+      cx = nx;
+      cy = ny;
+      tMaxX += tDeltaX;
+      tMaxY += tDeltaY;
+      if (!pushIfValid(cx, cy)) break;
+    } else if (tMaxX < tMaxY) {
+      cx += stepX;
+      tMaxX += tDeltaX;
+      if (!pushIfValid(cx, cy)) break;
+    } else {
+      cy += stepY;
+      tMaxY += tDeltaY;
+      if (!pushIfValid(cx, cy)) break;
+    }
+  }
+
+  return cells;
+}
+
+export function computeAoeArea(params: {
+  shape: AoeShape;
+  sizeFt: number;
+  cursorWorld: { x: number; y: number };
+  casterToken?: TokenRef;
+  /** Legacy fallback point if caller supplies raw caster coordinates */
+  casterWorld?: { x: number; y: number };
+  dpi: number;
+  includeCaster: boolean;
+}): AoeComputationResult {
+  const { shape, sizeFt, cursorWorld, casterToken, casterWorld, dpi, includeCaster } =
+    params;
+
+  if (shape === "burst") {
+    const intersection = worldToGridIntersection(cursorWorld.x, cursorWorld.y, dpi);
+    return {
+      cells: computeBurstSquares(intersection, sizeFt),
+      originGrid: intersection,
+    };
+  }
+
+  // Per PF2e rules, Cone, Line, and Emanation MUST originate from the caster's token square(s).
+  let footprint: TokenFootprint | null = null;
+  if (casterToken) {
+    footprint = getTokenFootprint(casterToken, dpi);
+  } else if (casterWorld) {
+    footprint = makeSingleCellFootprint(
+      worldToGridCell(casterWorld.x, casterWorld.y, dpi)
+    );
+  }
+
+  if (!footprint) {
+    return {
+      cells: [],
+      originGrid: { x: 0, y: 0 },
+      missingCasterToken: true,
+    };
+  }
+
+  const originGrid = { x: footprint.minX, y: footprint.minY };
+
+  if (shape === "emanation") {
+    return {
+      cells: computeEmanationSquares(footprint, sizeFt, includeCaster),
+      originGrid,
+    };
+  }
+
+  const casterCenter = {
+    x: ((footprint.minX + footprint.maxX + 1) / 2) * dpi,
+    y: ((footprint.minY + footprint.maxY + 1) / 2) * dpi,
+  };
+  const direction = snapToEightDirection(
+    cursorWorld.x - casterCenter.x,
+    cursorWorld.y - casterCenter.y
+  );
+
+  if (shape === "cone") {
+    return {
+      cells: computeConeSquares(footprint, direction, sizeFt),
+      originGrid,
+      direction,
+    };
+  }
+
+  // Line
+  return {
+    cells: computeLineSquares(footprint, cursorWorld, dpi, sizeFt),
+    originGrid,
+    direction,
+  };
+}
+
+export function findOverlappingTokens(
+  cells: GridCoord[],
+  tokens: TokenRef[],
+  dpi: number
+): TokenRef[] {
+  const cellSet = new Set(cells.map((c) => `${c.x},${c.y}`));
+  return tokens.filter((token) => {
+    const fp = getTokenFootprint(token, dpi);
+    return fp.cells.some((c) => cellSet.has(`${c.x},${c.y}`));
+  });
+}
+
+export function buildSpatialSummary(params: {
+  shape: AoeShape;
+  sizeFt: number;
+  originGrid: GridCoord;
+  direction?: EightDirection;
+  includeCaster?: boolean;
+  affectedSquaresCount: number;
+  caughtTargets: TokenRef[];
+}): AoeSpatialSummary {
+  const {
+    shape,
+    sizeFt,
+    originGrid,
+    direction,
+    includeCaster,
+    affectedSquaresCount,
+    caughtTargets,
+  } = params;
+
+  const targetNames = caughtTargets.map((t) => t.name);
+  const dirPart = direction ? ` aimed ${direction}` : "";
+  const casterPart =
+    shape === "emanation"
+      ? includeCaster
+        ? " (including caster)"
+        : " (excluding caster)"
+      : "";
+  const originLabel =
+    shape === "burst"
+      ? `grid intersection (${originGrid.x}, ${originGrid.y})`
+      : `caster space (${originGrid.x}, ${originGrid.y})`;
+  const targetsPart =
+    targetNames.length > 0
+      ? `catching ${targetNames.length} target${targetNames.length === 1 ? "" : "s"}: ${targetNames.join(", ")}`
+      : "catching 0 targets";
+
+  return {
+    shape,
+    sizeFt,
+    originGrid,
+    direction,
+    includeCaster: shape === "emanation" ? includeCaster : undefined,
+    affectedSquaresCount,
+    caughtTargetNames: targetNames,
+    summaryText: `${sizeFt}-ft ${shape}${dirPart}${casterPart} from ${originLabel}, covering ${affectedSquaresCount} squares and ${targetsPart}.`,
+  };
+}
