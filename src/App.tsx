@@ -1,5 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Swords, User, Users, ShieldAlert, Film, PawPrint } from "lucide-react";
+import {
+  Swords,
+  User,
+  Users,
+  ShieldAlert,
+  Film,
+  PawPrint,
+  MessageSquarePlus,
+} from "lucide-react";
 import { ICON_URL } from "./core/constants";
 import { localStore } from "./core/storage";
 import type {
@@ -45,6 +53,7 @@ import { CombatActionPanel } from "./features/combat/CombatActionPanel";
 import { GmSaveQueue } from "./features/gm/GmSaveQueue";
 import { GmPartyPanel } from "./features/gm/GmPartyPanel";
 import { StoryboardPanel } from "./features/storyboard/StoryboardPanel";
+import { FeedbackDrawer } from "./features/feedback/FeedbackDrawer";
 
 type ActiveTab = "combat" | "sheet" | "party" | "gm" | "flow";
 
@@ -68,6 +77,7 @@ export function App() {
     Record<string, PendingMovement>
   >({});
   const [latestEventId, setLatestEventId] = useState<string | undefined>(undefined);
+  const [feedbackOpen, setFeedbackOpen] = useState<boolean>(false);
   const [aoePreview, setAoePreview] = useState<AoeLivePreviewState>({
     squaresCount: 0,
     caughtTargets: [],
@@ -592,16 +602,26 @@ export function App() {
           </div>
         </div>
 
-        {!obr.isObrAvailable && (
+        <div className="btn-row">
+          {!obr.isObrAvailable && (
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => obr.setSimulatedRole(isGm ? "PLAYER" : "GM")}
+              title="Switch between Player and GM view in standalone browser preview"
+            >
+              Role: {obr.role}
+            </button>
+          )}
           <button
             type="button"
-            className="btn btn-secondary btn-xs"
-            onClick={() => obr.setSimulatedRole(isGm ? "PLAYER" : "GM")}
-            title="Switch between Player and GM view in standalone browser preview"
+            className="btn btn-ghost btn-xs"
+            onClick={() => setFeedbackOpen(true)}
+            title="Submit a suggestion or bug report to GitHub Issues"
           >
-            Role: {obr.role}
+            <MessageSquarePlus size={12} /> Feedback
           </button>
-        )}
+        </div>
       </header>
 
       <nav className="tab-bar" aria-label="Primary navigation">
@@ -758,6 +778,15 @@ export function App() {
           />
         )}
       </main>
+
+      {feedbackOpen && (
+        <FeedbackDrawer
+          role={obr.role}
+          isObrAvailable={obr.isObrAvailable}
+          activeTab={activeTab}
+          onClose={() => setFeedbackOpen(false)}
+        />
+      )}
     </div>
   );
 }

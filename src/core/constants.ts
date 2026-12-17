@@ -1,4 +1,6 @@
 export const EXTENSION_ID = "com.pf2eflow.fight-tracker";
+export const EXTENSION_VERSION = "1.0.0";
+export const GITHUB_REPO_URL = "https://github.com/Kammenko/PF2e-Flow-Fight-Tracker";
 export const ICON_URL = `${import.meta.env.BASE_URL}icon.svg`;
 
 export const BROADCAST_CHANNELS = {
