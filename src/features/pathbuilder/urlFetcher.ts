@@ -126,6 +126,12 @@ export async function fetchCharacterJsonFromUrl(
     }
   }
 
+  if (!import.meta.env.DEV) {
+    throw new Error(
+      "This URL blocked browser CORS requests. On GitHub Pages, use a CORS-enabled raw JSON URL (e.g. GitHub Gist) or paste/upload the JSON file."
+    );
+  }
+
   const proxyUrl = `/api/sheet-proxy?url=${encodeURIComponent(directUrl)}`;
   try {
     const proxyRes = await fetch(proxyUrl, { cache: "no-store" });

@@ -1,5 +1,5 @@
 import OBR, { buildShape, type Item } from "@owlbear-rodeo/sdk";
-import { AOE_TOOL_ID, AOE_TOOL_MODE_ID, EXTENSION_ID } from "../../core/constants";
+import { AOE_TOOL_ID, AOE_TOOL_MODE_ID, EXTENSION_ID, ICON_URL } from "../../core/constants";
 import type {
   ActiveAoeConfig,
   CastFlashPayload,
@@ -496,7 +496,7 @@ export async function registerAoeTool(options: {
     id: AOE_TOOL_ID,
     icons: [
       {
-        icon: "/icon.svg",
+        icon: ICON_URL,
         label: "PF2e AoE Targeter",
       },
     ],
@@ -507,7 +507,7 @@ export async function registerAoeTool(options: {
     id: AOE_TOOL_MODE_ID,
     icons: [
       {
-        icon: "/icon.svg",
+        icon: ICON_URL,
         label: "Cast PF2e AoE",
         filter: {
           activeTools: [AOE_TOOL_ID],

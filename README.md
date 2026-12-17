@@ -127,7 +127,16 @@ npm run dev
 
 The Vite dev server starts at `http://localhost:5173` with CORS enabled.
 
-### Load in Owlbear Rodeo 2.0
+### Deploy to GitHub Pages
+This repo includes `.github/workflows/deploy.yml` configured for GitHub Pages subpath hosting (`/PF2e-Flow-Fight-Tracker/`):
+1. In your GitHub repo, go to **Settings → Pages → Build and deployment → Source** and select **GitHub Actions**.
+2. Push to `main` (or trigger the **Deploy to GitHub Pages** workflow manually).
+3. Add the hosted extension URL in Owlbear Rodeo 2.0:
+   ```text
+   https://kammenko.github.io/PF2e-Flow-Fight-Tracker/manifest.json
+   ```
+
+### Load Locally in Owlbear Rodeo 2.0
 1. Open [Owlbear Rodeo](https://www.owlbear.rodeo) in Chrome or Edge.
 2. Go to **Extensions → Add Custom Extension** and add:
    ```text

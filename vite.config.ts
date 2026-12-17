@@ -1,5 +1,8 @@
 import { defineConfig, type Plugin } from "vite";
 import react from "@vitejs/plugin-react";
+import rawManifest from "./public/manifest.json";
+
+const GITHUB_PAGES_BASE = "/PF2e-Flow-Fight-Tracker/";
 
 function isDisallowedHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
@@ -16,8 +19,8 @@ function isDisallowedHost(hostname: string): boolean {
 }
 
 /**
- * Local dev middleware so browser CORS restrictions on Pathbuilder 2e JSON URLs
- * (e.g. https://pathbuilder2e.com/json.php?id=...) do not block live Refresh.
+ * Local dev middleware so browser CORS restrictions on external JSON URLs
+ * do not block live Refresh during `npm run dev`.
  */
 function sheetProxyPlugin(): Plugin {
   return {
@@ -94,10 +97,49 @@ function sheetProxyPlugin(): Plugin {
   };
 }
 
-export default defineConfig({
-  plugins: [react(), sheetProxyPlugin()],
-  server: {
-    port: 5173,
-    cors: true,
-  },
+/**
+ * Rewrites dist/manifest.json paths to match the Vite production base path
+ * (e.g. /PF2e-Flow-Fight-Tracker/) while keeping public/manifest.json clean
+ * for local `http://localhost:5173/manifest.json` dev.
+ */
+function obrManifestBasePlugin(base: string): Plugin {
+  return {
+    name: "obr-manifest-base",
+    apply: "build",
+    generateBundle() {
+      const normalizedBase = base.endsWith("/") ? base : `${base}/`;
+      if (normalizedBase === "/") return;
+
+      const prefixPath = (p: string) => `${normalizedBase}${p.replace(/^\/+/, "")}`;
+
+      const manifest = {
+        ...rawManifest,
+        icon: prefixPath(rawManifest.icon),
+        action: {
+          ...rawManifest.action,
+          icon: prefixPath(rawManifest.action.icon),
+          popover: prefixPath(rawManifest.action.popover),
+        },
+      };
+
+      this.emitFile({
+        type: "asset",
+        fileName: "manifest.json",
+        source: `${JSON.stringify(manifest, null, 2)}\n`,
+      });
+    },
+  };
+}
+
+export default defineConfig(({ command }) => {
+  const base = command === "build" ? GITHUB_PAGES_BASE : "/";
+
+  return {
+    base,
+    plugins: [react(), sheetProxyPlugin(), obrManifestBasePlugin(base)],
+    server: {
+      port: 5173,
+      cors: true,
+    },
+  };
 });

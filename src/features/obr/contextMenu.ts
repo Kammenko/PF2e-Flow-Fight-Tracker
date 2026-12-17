@@ -1,5 +1,5 @@
 import OBR from "@owlbear-rodeo/sdk";
-import { CONTEXT_MENU_ID } from "../../core/constants";
+import { CONTEXT_MENU_ID, ICON_URL } from "../../core/constants";
 import type { TokenRef } from "../../core/types";
 import { itemToTokenRef } from "./tokens";
 
@@ -20,7 +20,7 @@ export async function registerCombatContextMenu(
     id: CONTEXT_MENU_ID,
     icons: [
       {
-        icon: "/icon.svg",
+        icon: ICON_URL,
         label: "Log Attack / Spell on Target",
         filter: {
           every: [{ key: "layer", value: "CHARACTER" }],

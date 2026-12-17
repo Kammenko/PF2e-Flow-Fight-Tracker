@@ -1,4 +1,5 @@
 export const EXTENSION_ID = "com.pf2eflow.fight-tracker";
+export const ICON_URL = `${import.meta.env.BASE_URL}icon.svg`;
 
 export const BROADCAST_CHANNELS = {
   SAVE_REQUESTED: `${EXTENSION_ID}/save-requested`,

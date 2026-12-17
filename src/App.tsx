@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Swords, User, Users, ShieldAlert, Film, PawPrint } from "lucide-react";
+import { ICON_URL } from "./core/constants";
 import { localStore } from "./core/storage";
 import type {
   CharacterSheet,
@@ -578,7 +579,7 @@ export function App() {
     <div className="app-shell">
       <header className="app-header">
         <div className="brand">
-          <img src="/icon.svg" alt="" className="brand-icon" />
+          <img src={ICON_URL} alt="" className="brand-icon" />
           <div>
             <h1 className="brand-title">PF2e Flow Fight Tracker</h1>
             <div className="brand-sub">
