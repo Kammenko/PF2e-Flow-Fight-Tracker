@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@owlbear-rodeo/sdk": "^3.1.0",
+    "@supabase/supabase-js": "^2.120.1",
     "lucide-react": "^0.469.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0"

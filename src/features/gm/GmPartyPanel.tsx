@@ -3,6 +3,10 @@ import {
   Users,
   Globe,
   Upload,
+  Download,
+  Cloud,
+  CloudUpload,
+  CloudDownload,
   Sparkles,
   RefreshCw,
   Send,
@@ -15,6 +19,7 @@ import {
   ChevronUp,
 } from "lucide-react";
 import type {
+  CampaignBackupDocument,
   CharacterSheet,
   PartyMemberRef,
   PlayerSheetAssignment,
@@ -22,6 +27,8 @@ import type {
   TokenRef,
   VisualProfile,
 } from "../../core/types";
+import { parseCampaignBackup } from "../../core/storage";
+import { isCloudSyncConfigured } from "../../core/cloudSync";
 import {
   createQuickCompanionSheet,
   extractEmbeddedCompanions,
@@ -39,6 +46,18 @@ interface GmPartyPanelProps {
   visualProfiles: VisualProfile[];
   assignments: PlayerSheetAssignment[];
   sceneTokens: TokenRef[];
+  fightSessionsCount: number;
+  cloudCampaignCode: string;
+  autoSyncEnabled: boolean;
+  isCloudBusy: boolean;
+  lastCloudSyncedAt: number | null;
+  cloudError: string | null;
+  onChangeCloudCode: (code: string) => void;
+  onToggleAutoSync: (enabled: boolean) => void;
+  onPushToCloud: () => Promise<void>;
+  onPullFromCloud: () => Promise<void>;
+  onBuildCampaignBackup: () => CampaignBackupDocument;
+  onRestoreCampaignBackup: (backup: CampaignBackupDocument) => Promise<void>;
   onImportCharacter: (sheet: CharacterSheet) => void;
   onUpdateCharacter: (sheet: CharacterSheet) => void;
   onDeleteCharacter: (characterKey: string) => void;
@@ -77,6 +96,18 @@ export function GmPartyPanel({
   visualProfiles,
   assignments,
   sceneTokens,
+  fightSessionsCount,
+  cloudCampaignCode,
+  autoSyncEnabled,
+  isCloudBusy,
+  lastCloudSyncedAt,
+  cloudError,
+  onChangeCloudCode,
+  onToggleAutoSync,
+  onPushToCloud,
+  onPullFromCloud,
+  onBuildCampaignBackup,
+  onRestoreCampaignBackup,
   onImportCharacter,
   onUpdateCharacter,
   onDeleteCharacter,
@@ -443,6 +474,53 @@ export function GmPartyPanel({
       updatedAt: Date.now(),
     });
   };
+
+  const handleExportCampaignFile = () => {
+    const backup = onBuildCampaignBackup();
+    const blob = new Blob([JSON.stringify(backup, null, 2)], {
+      type: "application/json",
+    });
+    const url = URL.createObjectURL(blob);
+    const dateStamp = new Date().toISOString().slice(0, 10);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `pf2e-flow-campaign-${dateStamp}.json`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    setErrorMsg(null);
+    setStatusMsg(
+      `Exported campaign backup (${backup.characters.length} sheets, ${backup.fightSessions.length} fight sessions).`
+    );
+  };
+
+  const handleImportCampaignFile = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        if (typeof reader.result !== "string") {
+          throw new Error("Could not read backup file.");
+        }
+        const parsed = parseCampaignBackup(JSON.parse(reader.result));
+        await onRestoreCampaignBackup(parsed);
+        setErrorMsg(null);
+        setStatusMsg(
+          `Restored campaign: ${parsed.characters.length} sheets, ${parsed.fightSessions.length} fight sessions, ${parsed.customSpells.length} custom spells.`
+        );
+      } catch (err) {
+        setErrorMsg(
+          err instanceof Error ? err.message : "Failed to import campaign backup."
+        );
+      }
+    };
+    reader.readAsText(file);
+    e.target.value = "";
+  };
+
+  const cloudAvailable = isCloudSyncConfigured();
 
   return (
     <div className="panel-stack">
@@ -1087,6 +1165,99 @@ export function GmPartyPanel({
                 </div>
               );
             })}
+          </div>
+        </section>
+      )}
+
+      {/* 1-Click Campaign Backup / Restore */}
+      <section className="card">
+        <div className="card-header">
+          <h3 className="card-title">Campaign Backup</h3>
+          <span className="badge">
+            {characters.length} sheets · {fightSessionsCount} fights
+          </span>
+        </div>
+        <div className="two-col">
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={handleExportCampaignFile}
+          >
+            <Download size={12} /> Export Campaign JSON
+          </button>
+          <label className="btn btn-secondary btn-xs file-btn">
+            <Upload size={12} /> Import Campaign JSON
+            <input
+              type="file"
+              accept=".json,application/json"
+              onChange={handleImportCampaignFile}
+              hidden
+            />
+          </label>
+        </div>
+      </section>
+
+      {/* Optional Supabase Cloud Sync (hidden gracefully when env vars are unset) */}
+      {cloudAvailable && (
+        <section className="card">
+          <div className="card-header">
+            <h3 className="card-title">
+              <Cloud size={14} /> Cloud Sync
+            </h3>
+            {lastCloudSyncedAt && (
+              <span className="cloud-sync-status">
+                Synced{" "}
+                {new Date(lastCloudSyncedAt).toLocaleTimeString([], {
+                  hour: "2-digit",
+                  minute: "2-digit",
+                })}
+              </span>
+            )}
+          </div>
+
+          <div className="stack-xs">
+            <label className="field-label" htmlFor="cloud-campaign-code">
+              Campaign Code (OBR Room ID or GM Passphrase)
+            </label>
+            <input
+              id="cloud-campaign-code"
+              className="input input-xs"
+              type="text"
+              placeholder="e.g. abomination-vaults-thursday"
+              value={cloudCampaignCode}
+              onChange={(e) => onChangeCloudCode(e.target.value)}
+            />
+
+            <div className="two-col">
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                disabled={isCloudBusy || cloudCampaignCode.trim().length < 4}
+                onClick={() => void onPushToCloud()}
+              >
+                <CloudUpload size={12} />{" "}
+                {isCloudBusy ? "Syncing..." : "Push to Cloud"}
+              </button>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                disabled={isCloudBusy || cloudCampaignCode.trim().length < 4}
+                onClick={() => void onPullFromCloud()}
+              >
+                <CloudDownload size={12} /> Pull from Cloud
+              </button>
+            </div>
+
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={autoSyncEnabled}
+                onChange={(e) => onToggleAutoSync(e.target.checked)}
+              />
+              <span>Auto-Sync changes to cloud (2s debounce)</span>
+            </label>
+
+            {cloudError && <p className="alert alert-error">{cloudError}</p>}
           </div>
         </section>
       )}

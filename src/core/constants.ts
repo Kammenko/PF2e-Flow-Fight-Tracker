@@ -19,7 +19,7 @@ export const AOE_TOOL_ID = `${EXTENSION_ID}/aoe-tool`;
 export const AOE_TOOL_MODE_ID = `${EXTENSION_ID}/aoe-target-mode`;
 
 export const DB_NAME = "pf2e-flow-fight-tracker";
-export const DB_VERSION = 3;
+export const DB_VERSION = 4;
 
 export const DEGREE_META = {
   crit_success: { label: "Crit Success", saveLabel: "Crit Pass", short: "CS", color: "#22c55e" },

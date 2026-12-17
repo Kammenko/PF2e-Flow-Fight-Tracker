@@ -3,6 +3,7 @@ import type {
   AoeSpatialSummary,
   CharacterSheet,
   CombatEvent,
+  FightSession,
   VisualProfile,
 } from "../../core/types";
 
@@ -59,6 +60,12 @@ export interface FlowStoryboardBeat {
 export interface FlowStoryboardDocument {
   schema: "pf2e-flow-storyboard/v1";
   generatedAt: string;
+  session?: {
+    id: string;
+    name: string;
+    setting?: string;
+    createdAtIso: string;
+  };
   filter: "highlights_only" | "all_events";
   totalBeats: number;
   cast: FlowStoryboardCharacter[];
@@ -154,8 +161,9 @@ export function compileFlowStoryboard(params: {
   characters: CharacterSheet[];
   visualProfiles: VisualProfile[];
   highlightsOnly: boolean;
+  session?: FightSession;
 }): FlowStoryboardDocument {
-  const { events, characters, visualProfiles, highlightsOnly } = params;
+  const { events, characters, visualProfiles, highlightsOnly, session } = params;
 
   const profileByKey = new Map(visualProfiles.map((p) => [p.characterKey, p]));
   const charByKey = new Map(characters.map((c) => [c.characterKey, c]));
@@ -240,6 +248,14 @@ export function compileFlowStoryboard(params: {
   return {
     schema: "pf2e-flow-storyboard/v1",
     generatedAt: new Date().toISOString(),
+    session: session
+      ? {
+          id: session.id,
+          name: session.name,
+          setting: session.setting,
+          createdAtIso: new Date(session.createdAt).toISOString(),
+        }
+      : undefined,
     filter: highlightsOnly ? "highlights_only" : "all_events",
     totalBeats: beats.length,
     cast,

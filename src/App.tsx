@@ -9,10 +9,21 @@ import {
   MessageSquarePlus,
 } from "lucide-react";
 import { ICON_URL } from "./core/constants";
-import { localStore } from "./core/storage";
+import { createDefaultFightSession, localStore } from "./core/storage";
+import {
+  isCloudSyncConfigured,
+  loadAutoSyncEnabled,
+  loadSavedCampaignCode,
+  pullCampaignFromCloud,
+  pushCampaignToCloud,
+  saveAutoSyncEnabled,
+  saveCampaignCode,
+} from "./core/cloudSync";
 import type {
+  CampaignBackupDocument,
   CharacterSheet,
   CombatEvent,
+  FightSession,
   PendingMovement,
   PlayerSheetAssignment,
   SaveRequestPayload,
@@ -61,13 +72,16 @@ export function App() {
   const obr = useObrContext();
   const isGm = obr.role === "GM";
 
+  const [hasHydrated, setHasHydrated] = useState(false);
   const [activeTab, setActiveTab] = useState<ActiveTab>("combat");
   const [characters, setCharacters] = useState<CharacterSheet[]>([]);
   const [activeCharacterKey, setActiveCharacterKey] = useState<string>("");
   const [visualProfiles, setVisualProfiles] = useState<VisualProfile[]>([]);
   const [assignments, setAssignments] = useState<PlayerSheetAssignment[]>([]);
+  const [customSpells, setCustomSpells] = useState<StoredSpellMetadata[]>([]);
   const [resourcesMap, setResourcesMap] = useState<Record<string, SessionResources>>({});
-  const [combatLog, setCombatLog] = useState<CombatEvent[]>([]);
+  const [fightSessions, setFightSessions] = useState<FightSession[]>([]);
+  const [activeSessionId, setActiveSessionId] = useState<string>("");
   const [pendingSaves, setPendingSaves] = useState<SaveRequestPayload[]>([]);
   const [selectedTarget, setSelectedTarget] = useState<TokenRef | null>(null);
   const [isAoeToolActive, setIsAoeToolActive] = useState<boolean>(false);
@@ -88,18 +102,51 @@ export function App() {
     spellDc: number;
   } | null>(null);
 
+  // Optional Supabase Cloud Sync state
+  const [cloudCampaignCode, setCloudCampaignCode] = useState<string>(() =>
+    loadSavedCampaignCode()
+  );
+  const [autoSyncEnabled, setAutoSyncEnabled] = useState<boolean>(() =>
+    loadAutoSyncEnabled()
+  );
+  const [isCloudBusy, setIsCloudBusy] = useState<boolean>(false);
+  const [lastCloudSyncedAt, setLastCloudSyncedAt] = useState<number | null>(null);
+  const [cloudError, setCloudError] = useState<string | null>(null);
+  const suppressNextAutoSyncRef = useRef<boolean>(false);
+
   const latestRef = useRef({
     characters,
     visualProfiles,
     assignments,
+    customSpells,
+    fightSessions,
+    activeSessionId,
   });
-  latestRef.current = { characters, visualProfiles, assignments };
+  latestRef.current = {
+    characters,
+    visualProfiles,
+    assignments,
+    customSpells,
+    fightSessions,
+    activeSessionId,
+  };
+
+  // Default Campaign Code to OBR.room.id if user hasn't set one yet
+  useEffect(() => {
+    if (obr.roomId && !cloudCampaignCode.trim()) {
+      setCloudCampaignCode(obr.roomId);
+      saveCampaignCode(obr.roomId);
+    }
+  }, [obr.roomId, cloudCampaignCode]);
 
   // Enforce role-appropriate tabs (Players see only Combat & Sheet; GM sees Combat, Party, Saves, Flow)
   useEffect(() => {
     if (isGm && activeTab === "sheet") {
       setActiveTab("party");
-    } else if (!isGm && (activeTab === "party" || activeTab === "gm" || activeTab === "flow")) {
+    } else if (
+      !isGm &&
+      (activeTab === "party" || activeTab === "gm" || activeTab === "flow")
+    ) {
       setActiveTab("combat");
     }
   }, [isGm, activeTab]);
@@ -112,21 +159,23 @@ export function App() {
         chars,
         profiles,
         resources,
-        events,
+        loadedSessions,
         saves,
         loadedAssignments,
-        customSpells,
+        loadedCustomSpells,
       ] = await Promise.all([
         localStore.loadCharacters(),
         localStore.loadVisualProfiles(),
         localStore.loadResources(),
-        localStore.loadCombatLog(),
+        localStore.loadFightSessions(),
         localStore.loadPendingSaves(),
         localStore.loadAssignments(),
         localStore.loadCustomSpells(),
       ]);
       if (!mounted) return;
-      hydrateCustomSpellDict(customSpells);
+
+      hydrateCustomSpellDict(loadedCustomSpells);
+      setCustomSpells(loadedCustomSpells);
       setSpellDbVersion((v) => v + 1);
       setCharacters(chars);
       if (chars.length > 0) {
@@ -136,12 +185,31 @@ export function App() {
       setResourcesMap(
         Object.fromEntries(resources.map((r) => [r.characterKey, r]))
       );
-      setCombatLog(events);
-      if (events.length > 0) {
-        setLatestEventId(events[events.length - 1].id);
+
+      let sessions = loadedSessions;
+      if (sessions.length === 0) {
+        const initial = createDefaultFightSession("Session 1 - Current Fight");
+        await localStore.saveFightSession(initial);
+        sessions = [initial];
       }
+      setFightSessions(sessions);
+
+      const savedActiveId = localStore.getActiveSessionId();
+      const chosenSession =
+        sessions.find((s) => s.id === savedActiveId) ?? sessions[0];
+      setActiveSessionId(chosenSession.id);
+      localStore.setActiveSessionId(chosenSession.id);
+
+      if (chosenSession.events.length > 0) {
+        setLatestEventId(
+          chosenSession.events[chosenSession.events.length - 1].id
+        );
+      }
+
       setPendingSaves(saves);
       setAssignments(loadedAssignments);
+      suppressNextAutoSyncRef.current = true;
+      setHasHydrated(true);
     }
     void hydrate();
     return () => {
@@ -149,7 +217,7 @@ export function App() {
     };
   }, []);
 
-  // Register OBR token context menu & custom AoE tool when ready
+  // Register OBR token context menu, movement tracker & custom AoE tool when ready
   useEffect(() => {
     if (!obr.isReady) return;
 
@@ -192,6 +260,32 @@ export function App() {
     };
   }, [obr.isReady, obr.playerId]);
 
+  const appendEventToActiveSession = useCallback((event: CombatEvent) => {
+    setLatestEventId(event.id);
+    setFightSessions((prev) => {
+      const targetId = latestRef.current.activeSessionId || prev[0]?.id;
+      if (!targetId) {
+        const fresh = createDefaultFightSession("Session 1 - Current Fight", [event]);
+        void localStore.saveFightSession(fresh);
+        setActiveSessionId(fresh.id);
+        localStore.setActiveSessionId(fresh.id);
+        return [fresh];
+      }
+
+      return prev.map((session) => {
+        if (session.id !== targetId) return session;
+        if (session.events.some((e) => e.id === event.id)) return session;
+        const updated: FightSession = {
+          ...session,
+          updatedAt: Date.now(),
+          events: [...session.events, event],
+        };
+        void localStore.saveFightSession(updated);
+        return updated;
+      });
+    });
+  }, []);
+
   const pushPlayerSheets = useCallback(
     async (playerId: string, playerName: string, sheets: CharacterSheet[]) => {
       const keySet = new Set(sheets.map((s) => s.characterKey));
@@ -230,11 +324,7 @@ export function App() {
     const unsubCombat = subscribeCombatEvent((event) => {
       setLatestEventId(event.id);
       if (!isGm) return;
-      setCombatLog((prev) => {
-        if (prev.some((e) => e.id === event.id)) return prev;
-        void localStore.saveCombatEvent(event);
-        return [...prev, event];
-      });
+      appendEventToActiveSession(event);
     });
 
     // Every connected client (GM & Players) renders temporary room-wide AoE cast flashes locally
@@ -296,7 +386,6 @@ export function App() {
         .map((key) => curChars.find((c) => c.characterKey === key))
         .filter((c): c is CharacterSheet => Boolean(c));
 
-      // Upgrade any pre-session name-based slot to the live OBR playerId
       if (match.playerId !== req.playerId) {
         const upgraded: PlayerSheetAssignment = {
           playerId: req.playerId,
@@ -317,7 +406,6 @@ export function App() {
       void pushPlayerSheets(req.playerId, req.playerName, assignedSheets);
     });
 
-    // When a Player finishes loading in OBR, ask the GM for their assigned sheets
     if (!isGm) {
       void broadcastSheetSyncRequest({
         playerId: obr.playerId,
@@ -333,9 +421,152 @@ export function App() {
       unsubSheetAssigned();
       unsubSyncReq();
     };
-  }, [obr.isReady, obr.playerId, obr.playerName, isGm, pushPlayerSheets]);
+  }, [
+    obr.isReady,
+    obr.playerId,
+    obr.playerName,
+    isGm,
+    pushPlayerSheets,
+    appendEventToActiveSession,
+  ]);
 
-  // For Players in standalone preview, scope visible characters to their own assignment if present
+  const buildCampaignBackup = useCallback((): CampaignBackupDocument => {
+    const cur = latestRef.current;
+    return {
+      schema: "pf2e-flow-campaign-backup/v1",
+      exportedAt: new Date().toISOString(),
+      activeSessionId: cur.activeSessionId,
+      characters: cur.characters,
+      visualProfiles: cur.visualProfiles,
+      assignments: cur.assignments,
+      customSpells: cur.customSpells,
+      fightSessions: cur.fightSessions,
+    };
+  }, []);
+
+  const handleRestoreCampaignBackup = useCallback(
+    async (backup: CampaignBackupDocument) => {
+      suppressNextAutoSyncRef.current = true;
+      const sessionsToStore =
+        backup.fightSessions.length > 0
+          ? backup.fightSessions
+          : [createDefaultFightSession("Session 1 - Current Fight")];
+      const nextActiveId =
+        sessionsToStore.find((s) => s.id === backup.activeSessionId)?.id ??
+        sessionsToStore[0].id;
+
+      const normalizedBackup: CampaignBackupDocument = {
+        ...backup,
+        activeSessionId: nextActiveId,
+        fightSessions: sessionsToStore,
+      };
+
+      await localStore.restoreCampaignBackup(normalizedBackup);
+
+      hydrateCustomSpellDict(normalizedBackup.customSpells);
+      setCustomSpells(normalizedBackup.customSpells);
+      setSpellDbVersion((v) => v + 1);
+      setCharacters(normalizedBackup.characters);
+      setActiveCharacterKey(normalizedBackup.characters[0]?.characterKey ?? "");
+      setVisualProfiles(normalizedBackup.visualProfiles);
+      setAssignments(normalizedBackup.assignments);
+      setFightSessions(sessionsToStore);
+      setActiveSessionId(nextActiveId);
+      localStore.setActiveSessionId(nextActiveId);
+    },
+    []
+  );
+
+  // Manual Cloud Push / Pull
+  const handlePushToCloud = useCallback(async () => {
+    setCloudError(null);
+    setIsCloudBusy(true);
+    try {
+      const backup = buildCampaignBackup();
+      const res = await pushCampaignToCloud(cloudCampaignCode, backup);
+      setLastCloudSyncedAt(new Date(res.updatedAt).getTime() || Date.now());
+    } catch (err) {
+      setCloudError(
+        err instanceof Error ? err.message : "Failed to push campaign to cloud."
+      );
+    } finally {
+      setIsCloudBusy(false);
+    }
+  }, [buildCampaignBackup, cloudCampaignCode]);
+
+  const handlePullFromCloud = useCallback(async () => {
+    setCloudError(null);
+    setIsCloudBusy(true);
+    try {
+      const fetched = await pullCampaignFromCloud(cloudCampaignCode);
+      if (!fetched) {
+        throw new Error(
+          `No cloud campaign found for code "${cloudCampaignCode.trim()}".`
+        );
+      }
+      await handleRestoreCampaignBackup(fetched.backup);
+      setLastCloudSyncedAt(
+        fetched.updatedAt ? new Date(fetched.updatedAt).getTime() : Date.now()
+      );
+    } catch (err) {
+      setCloudError(
+        err instanceof Error ? err.message : "Failed to pull campaign from cloud."
+      );
+    } finally {
+      setIsCloudBusy(false);
+    }
+  }, [cloudCampaignCode, handleRestoreCampaignBackup]);
+
+  // Debounced 2-second Cloud Auto-Sync on GM campaign state changes
+  useEffect(() => {
+    if (!hasHydrated || !isGm || !autoSyncEnabled || !isCloudSyncConfigured()) {
+      return;
+    }
+    if (cloudCampaignCode.trim().length < 4) return;
+
+    if (suppressNextAutoSyncRef.current) {
+      suppressNextAutoSyncRef.current = false;
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      void pushCampaignToCloud(cloudCampaignCode, buildCampaignBackup())
+        .then((res) => {
+          setCloudError(null);
+          setLastCloudSyncedAt(new Date(res.updatedAt).getTime() || Date.now());
+        })
+        .catch((err) => {
+          setCloudError(
+            err instanceof Error ? err.message : "Auto-sync failed."
+          );
+        });
+    }, 2000);
+
+    return () => clearTimeout(timer);
+  }, [
+    hasHydrated,
+    isGm,
+    autoSyncEnabled,
+    cloudCampaignCode,
+    characters,
+    visualProfiles,
+    assignments,
+    customSpells,
+    fightSessions,
+    activeSessionId,
+    buildCampaignBackup,
+  ]);
+
+  const handleChangeCloudCode = useCallback((code: string) => {
+    setCloudCampaignCode(code);
+    saveCampaignCode(code);
+  }, []);
+
+  const handleToggleAutoSync = useCallback((enabled: boolean) => {
+    setAutoSyncEnabled(enabled);
+    saveAutoSyncEnabled(enabled);
+  }, []);
+
   const visiblePlayerSheets = useMemo(() => {
     if (isGm) return characters;
     if (obr.isObrAvailable) return characters;
@@ -356,6 +587,14 @@ export function App() {
       pool.find((c) => c.characterKey === activeCharacterKey) ?? pool[0] ?? null
     );
   }, [isGm, characters, visiblePlayerSheets, activeCharacterKey]);
+
+  const activeFightSession = useMemo(
+    () =>
+      fightSessions.find((s) => s.id === activeSessionId) ??
+      fightSessions[0] ??
+      null,
+    [fightSessions, activeSessionId]
+  );
 
   const activePendingMovement = useMemo<PendingMovement | null>(() => {
     if (activeCharacter?.linkedTokenId) {
@@ -397,6 +636,57 @@ export function App() {
       }
     );
   }, [resourcesMap, activeCharacter]);
+
+  // Fight Session Management (keeps characters, visual profiles, and spell slots intact)
+  const handleSelectActiveSession = useCallback((sessionId: string) => {
+    setActiveSessionId(sessionId);
+    localStore.setActiveSessionId(sessionId);
+  }, []);
+
+  const handleCreateFightSession = useCallback((name: string, setting?: string) => {
+    const fresh = createDefaultFightSession(name, [], setting);
+    setFightSessions((prev) => [fresh, ...prev]);
+    setActiveSessionId(fresh.id);
+    localStore.setActiveSessionId(fresh.id);
+    void localStore.saveFightSession(fresh);
+  }, []);
+
+  const handleClearSessionEvents = useCallback((sessionId: string) => {
+    setFightSessions((prev) =>
+      prev.map((s) => {
+        if (s.id !== sessionId) return s;
+        const cleared: FightSession = {
+          ...s,
+          updatedAt: Date.now(),
+          events: [],
+        };
+        void localStore.saveFightSession(cleared);
+        return cleared;
+      })
+    );
+  }, []);
+
+  const handleDeleteSession = useCallback(
+    (sessionId: string) => {
+      setFightSessions((prev) => {
+        const remaining = prev.filter((s) => s.id !== sessionId);
+        if (remaining.length === 0) {
+          const fallback = createDefaultFightSession("Session 1 - Current Fight");
+          void localStore.saveFightSession(fallback);
+          setActiveSessionId(fallback.id);
+          localStore.setActiveSessionId(fallback.id);
+          return [fallback];
+        }
+        if (sessionId === activeSessionId) {
+          setActiveSessionId(remaining[0].id);
+          localStore.setActiveSessionId(remaining[0].id);
+        }
+        return remaining;
+      });
+      void localStore.deleteFightSession(sessionId);
+    },
+    [activeSessionId]
+  );
 
   const handleImportCharacter = useCallback((sheet: CharacterSheet) => {
     setCharacters((prev) => {
@@ -489,15 +779,11 @@ export function App() {
     (event: CombatEvent) => {
       setLatestEventId(event.id);
       if (isGm) {
-        setCombatLog((prev) => {
-          if (prev.some((e) => e.id === event.id)) return prev;
-          return [...prev, event];
-        });
-        void localStore.saveCombatEvent(event);
+        appendEventToActiveSession(event);
       }
       void broadcastCombatEvent(event);
     },
-    [isGm]
+    [isGm, appendEventToActiveSession]
   );
 
   const handleResolveSave = useCallback(
@@ -566,13 +852,17 @@ export function App() {
     void localStore.deletePendingSave(requestId);
   }, []);
 
-  const handleClearCombatLog = useCallback(() => {
-    setCombatLog([]);
-    void localStore.clearCombatLog();
-  }, []);
-
   const handleSaveSpellMetadata = useCallback((entry: StoredSpellMetadata) => {
     upsertCustomSpellInCache(entry);
+    setCustomSpells((prev) => {
+      const idx = prev.findIndex((s) => s.spellKey === entry.spellKey);
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = entry;
+        return copy;
+      }
+      return [...prev, entry];
+    });
     setSpellDbVersion((v) => v + 1);
     void localStore.saveCustomSpell(entry);
   }, []);
@@ -584,6 +874,8 @@ export function App() {
     },
     []
   );
+
+  const activeSessionBeatsCount = activeFightSession?.events.length ?? 0;
 
   return (
     <div className="app-shell">
@@ -617,7 +909,7 @@ export function App() {
             type="button"
             className="btn btn-ghost btn-xs"
             onClick={() => setFeedbackOpen(true)}
-            title="Submit a suggestion or bug report to GitHub Issues"
+            title="Submit a suggestion or bug report"
           >
             <MessageSquarePlus size={12} /> Feedback
           </button>
@@ -676,8 +968,10 @@ export function App() {
           >
             <Film size={14} />
             <span>Flow</span>
-            {combatLog.length > 0 && (
-              <span className="tab-badge tab-badge-muted">{combatLog.length}</span>
+            {activeSessionBeatsCount > 0 && (
+              <span className="tab-badge tab-badge-muted">
+                {activeSessionBeatsCount}
+              </span>
             )}
           </button>
         )}
@@ -685,7 +979,11 @@ export function App() {
 
       {/* Player PC + Pet/Companion/Familiar Switcher (visible whenever player owns 2+ sheets) */}
       {!isGm && visiblePlayerSheets.length > 1 && (
-        <div className="actor-switcher" role="tablist" aria-label="Your characters and companions">
+        <div
+          className="actor-switcher"
+          role="tablist"
+          aria-label="Your characters and companions"
+        >
           {visiblePlayerSheets.map((sheet) => {
             const isSelected = activeCharacter?.characterKey === sheet.characterKey;
             const isCompanion = (sheet.sheetKind ?? "character") !== "character";
@@ -709,6 +1007,11 @@ export function App() {
       <main className="app-content">
         {activeTab === "combat" && (
           <CombatActionPanel
+            isGm={isGm}
+            fightSessions={fightSessions}
+            activeSessionId={activeSessionId}
+            onSelectActiveSession={handleSelectActiveSession}
+            onCreateFightSession={handleCreateFightSession}
             activeCharacter={activeCharacter}
             selectedTarget={selectedTarget}
             sceneTokens={obr.sceneTokens}
@@ -737,6 +1040,18 @@ export function App() {
             visualProfiles={visualProfiles}
             assignments={assignments}
             sceneTokens={obr.sceneTokens}
+            fightSessionsCount={fightSessions.length}
+            cloudCampaignCode={cloudCampaignCode}
+            autoSyncEnabled={autoSyncEnabled}
+            isCloudBusy={isCloudBusy}
+            lastCloudSyncedAt={lastCloudSyncedAt}
+            cloudError={cloudError}
+            onChangeCloudCode={handleChangeCloudCode}
+            onToggleAutoSync={handleToggleAutoSync}
+            onPushToCloud={handlePushToCloud}
+            onPullFromCloud={handlePullFromCloud}
+            onBuildCampaignBackup={buildCampaignBackup}
+            onRestoreCampaignBackup={handleRestoreCampaignBackup}
             onImportCharacter={handleImportCharacter}
             onUpdateCharacter={handleUpdateCharacter}
             onDeleteCharacter={handleDeleteCharacter}
@@ -771,10 +1086,13 @@ export function App() {
 
         {activeTab === "flow" && isGm && (
           <StoryboardPanel
-            events={combatLog}
+            sessions={fightSessions}
+            activeSessionId={activeSessionId}
             characters={characters}
             visualProfiles={visualProfiles}
-            onClearLog={handleClearCombatLog}
+            onCreateSession={handleCreateFightSession}
+            onClearSessionEvents={handleClearSessionEvents}
+            onDeleteSession={handleDeleteSession}
           />
         )}
       </main>

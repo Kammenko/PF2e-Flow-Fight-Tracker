@@ -266,3 +266,23 @@ export interface PlayerSheetAssignedPayload {
   sheets: CharacterSheet[];
   visualProfiles: VisualProfile[];
 }
+
+export interface FightSession {
+  id: string;
+  name: string;
+  createdAt: number;
+  updatedAt: number;
+  setting?: string;
+  events: CombatEvent[];
+}
+
+export interface CampaignBackupDocument {
+  schema: "pf2e-flow-campaign-backup/v1";
+  exportedAt: string;
+  activeSessionId?: string;
+  characters: CharacterSheet[];
+  visualProfiles: VisualProfile[];
+  assignments: PlayerSheetAssignment[];
+  customSpells: StoredSpellMetadata[];
+  fightSessions: FightSession[];
+}

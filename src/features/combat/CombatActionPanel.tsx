@@ -21,6 +21,7 @@ import type {
   CharacterSheet,
   CombatEvent,
   DegreeOfSuccess,
+  FightSession,
   PendingMovement,
   SaveRequestPayload,
   SaveType,
@@ -49,6 +50,7 @@ import {
 } from "../aoe/pf2eGrid";
 import { broadcastCastFlash, broadcastSaveRequested } from "../obr/broadcast";
 import { ConditionChips } from "./ConditionChips";
+import { FightSessionBar } from "./FightSessionBar";
 import {
   ensureSheetCondition,
   getEffectiveConditions,
@@ -60,6 +62,11 @@ import {
 type ActionMode = "weapon" | "spell_attack" | "aoe";
 
 interface CombatActionPanelProps {
+  isGm: boolean;
+  fightSessions: FightSession[];
+  activeSessionId: string;
+  onSelectActiveSession: (sessionId: string) => void;
+  onCreateFightSession: (name: string, setting?: string) => void;
   activeCharacter: CharacterSheet | null;
   selectedTarget: TokenRef | null;
   sceneTokens: TokenRef[];
@@ -85,6 +92,11 @@ const DEGREES: DegreeOfSuccess[] = ["crit_success", "success", "fail", "crit_fai
 const SIZE_OPTIONS = [5, 10, 15, 20, 30, 60, 120];
 
 export function CombatActionPanel({
+  isGm,
+  fightSessions,
+  activeSessionId,
+  onSelectActiveSession,
+  onCreateFightSession,
   activeCharacter,
   selectedTarget,
   sceneTokens,
@@ -531,6 +543,18 @@ export function CombatActionPanel({
 
   return (
     <div className="panel-stack">
+      {/* Named Fight Session Selector (GM) */}
+      {isGm && fightSessions.length > 0 && (
+        <FightSessionBar
+          sessions={fightSessions}
+          selectedSessionId={activeSessionId}
+          activeSessionId={activeSessionId}
+          label="Active fight session"
+          onSelectSession={onSelectActiveSession}
+          onCreateSession={onCreateFightSession}
+        />
+      )}
+
       {/* Mode Selector */}
       <div className="segmented">
         <button

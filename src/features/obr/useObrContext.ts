@@ -11,6 +11,7 @@ export interface ObrContextState {
   role: ObrRole;
   playerId: string;
   playerName: string;
+  roomId: string | null;
   sceneTokens: TokenRef[];
   partyPlayers: PartyMemberRef[];
   /** Only active outside OBR for local browser testing */
@@ -40,6 +41,7 @@ export function useObrContext(): ObrContextState {
   const [role, setRole] = useState<ObrRole>("PLAYER");
   const [playerId, setPlayerId] = useState<string>("local-player");
   const [playerName, setPlayerName] = useState<string>("Local Player");
+  const [roomId, setRoomId] = useState<string | null>(null);
   const [sceneTokens, setSceneTokens] = useState<TokenRef[]>(() =>
     OBR.isAvailable ? [] : DEMO_TOKENS
   );
@@ -82,6 +84,7 @@ export function useObrContext(): ObrContextState {
       setRole(currentRole === "GM" ? "GM" : "PLAYER");
       setPlayerId(id);
       setPlayerName(name);
+      setRoomId(OBR.room?.id ?? null);
       setPartyPlayers(mapObrPlayers(currentParty));
       setIsReady(true);
 
@@ -133,6 +136,7 @@ export function useObrContext(): ObrContextState {
     role,
     playerId,
     playerName,
+    roomId,
     sceneTokens,
     partyPlayers,
     setSimulatedRole,

@@ -65,9 +65,11 @@ Designed for tables that roll **physical dice IRL** while tracking combat, spell
 - Displays incoming `SAVE_REQUESTED` cards with spell details, save DC, rolled damage, and spatial summary.
 - Per-target **`Crit Pass` / `Pass` / `Fail` / `Crit Fail`** buttons auto-calculate basic save damage (`0×`, `½×`, `1×`, `2×`) with optional damage override and condition input (e.g., `Frightened 2`, `Prone`).
 
-### 8. Flow Storyboard Export (`Flow` Tab — GM Only)
-- Compiles logged combat events, character `VisualProfile`s, and AoE spatial summaries into a Flow-ready JSON storyboard (`schema: "pf2e-flow-storyboard/v1"`) with generated `cinematicPrompt` beats.
-- Includes a **Highlights Only** filter toggle and one-click **Copy JSON** button.
+### 8. Named Fight Sessions, Campaign Backup & Optional Cloud Sync (`Combat`, `Party`, `Flow`)
+- **Named Fight Sessions (`FightSession`):** Combat logs are grouped into named fight sessions (e.g., `"Session 12 - Crypt Ambush"`) stored in IndexedDB (`DB_VERSION = 4`), while Party Roster, Visual Profiles, Player Assignments, and Custom Spell DB stay permanent at the campaign level.
+- **New Fight & Session Archive:** Click **New Fight** from the `Combat` or `Flow` tab to archive the current fight and start a fresh log without touching characters or spell slots. Switch between any archived fight in `Flow` to preview or export its storyboard JSON (`schema: "pf2e-flow-storyboard/v1"`).
+- **1-Click Campaign Backup / Restore (`Party` Tab):** Export a single `.json` backup containing roster, visual profiles, player assignments, custom spell DB, and all fight sessions—or restore one in a single click.
+- **Optional Supabase Cloud Sync (`src/core/cloudSync.ts`):** When `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` are configured (e.g., via GitHub Actions secrets), the GM `Party` tab unlocks **Push to Cloud**, **Pull from Cloud** (keyed by OBR room ID or custom Campaign Code), and a 2-second debounced **Auto-Sync** toggle. Gracefully hidden if env vars are omitted.
 
 ---
 
