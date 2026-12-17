@@ -35,6 +35,16 @@ interface RawPathbuilderBuild {
   acTotal?: {
     acTotal?: number;
   };
+  equipmentContainers?: Record<
+    string,
+    {
+      containerName?: string;
+      bagOfHolding?: boolean;
+      backpack?: boolean;
+      augmentations?: boolean;
+    }
+  >;
+  equipment?: Array<Array<string | number | boolean | null>>;
   weapons?: Array<{
     name?: string;
     display?: string;
@@ -46,6 +56,10 @@ interface RawPathbuilderBuild {
     damageBonus?: number;
     extraDamage?: string[];
     isRanged?: boolean;
+    stowed?: boolean;
+    worn?: boolean;
+    equipped?: boolean;
+    container?: string | null;
     traits?: string[];
   }>;
   spellCasters?: Array<{
@@ -179,20 +193,69 @@ export function parsePathbuilderJson(
   const ac =
     typeof build.acTotal?.acTotal === "number" ? build.acTotal.acTotal : 10 + level;
 
+  const containerIds = new Set<string>(
+    build.equipmentContainers && typeof build.equipmentContainers === "object"
+      ? Object.keys(build.equipmentContainers)
+      : []
+  );
+
+  // Track which equipment item names are stowed in containers vs carried/worn
+  const stowedEquipNames = new Set<string>();
+  const carriedEquipNames = new Set<string>();
+  if (Array.isArray(build.equipment)) {
+    for (const tuple of build.equipment) {
+      if (!Array.isArray(tuple) || typeof tuple[0] !== "string") continue;
+      const itemKey = tuple[0].trim().toLowerCase();
+      if (!itemKey) continue;
+      const metaFields = tuple.slice(2);
+      const inStowedContainer = metaFields.some((val) => {
+        if (typeof val !== "string") return false;
+        const trimmed = val.trim();
+        return trimmed.toLowerCase() === "stowed" || containerIds.has(trimmed);
+      });
+      if (inStowedContainer) {
+        stowedEquipNames.add(itemKey);
+      } else {
+        carriedEquipNames.add(itemKey);
+      }
+    }
+  }
+
   const weapons: WeaponEntry[] = Array.isArray(build.weapons)
-    ? build.weapons.map((w, idx) => ({
-        id: `${characterKey}-w-${idx}`,
-        name: w.name?.trim() || `Weapon ${idx + 1}`,
-        display: w.display?.trim() || w.name?.trim() || `Weapon ${idx + 1}`,
-        damageDie: w.die?.trim() || "d6",
-        damageBonus: typeof w.damageBonus === "number" ? w.damageBonus : 0,
-        damageType: w.damageType?.trim() || "bludgeoning",
-        attackBonus: typeof w.attack === "number" ? w.attack : 0,
-        potencyRune: typeof w.pot === "number" ? w.pot : 0,
-        strikingRune: w.str?.trim() || "",
-        isRanged: Boolean(w.isRanged),
-        traits: Array.isArray(w.traits) ? w.traits : [],
-      }))
+    ? build.weapons.map((w, idx) => {
+        const wName = w.name?.trim() || `Weapon ${idx + 1}`;
+        const wDisplay = w.display?.trim() || wName;
+        const nameKey = wName.toLowerCase();
+        const displayKey = wDisplay.toLowerCase();
+
+        const explicitStowed =
+          w.stowed === true ||
+          w.worn === false ||
+          w.equipped === false ||
+          (typeof w.container === "string" &&
+            (w.container.trim().toLowerCase() === "stowed" ||
+              containerIds.has(w.container.trim())));
+
+        const equipmentStowed =
+          (stowedEquipNames.has(nameKey) || stowedEquipNames.has(displayKey)) &&
+          !carriedEquipNames.has(nameKey) &&
+          !carriedEquipNames.has(displayKey);
+
+        return {
+          id: `${characterKey}-w-${idx}`,
+          name: wName,
+          display: wDisplay,
+          damageDie: w.die?.trim() || "d6",
+          damageBonus: typeof w.damageBonus === "number" ? w.damageBonus : 0,
+          damageType: w.damageType?.trim() || "bludgeoning",
+          attackBonus: typeof w.attack === "number" ? w.attack : 0,
+          potencyRune: typeof w.pot === "number" ? w.pot : 0,
+          strikingRune: w.str?.trim() || "",
+          isRanged: Boolean(w.isRanged),
+          isStowed: explicitStowed || equipmentStowed,
+          traits: Array.isArray(w.traits) ? w.traits : [],
+        };
+      })
     : [];
 
   let focusPointsMax = typeof build.focusPoints === "number" ? build.focusPoints : 0;

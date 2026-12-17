@@ -129,6 +129,7 @@ export function CombatActionPanel({
   const [selectedTacticalId, setSelectedTacticalId] = useState<string | null>(null);
   const [isReaction, setIsReaction] = useState<boolean>(false);
   const [reactionPreset, setReactionPreset] = useState<ReactionPreset>("Reactive Strike");
+  const [gearDrawerOpen, setGearDrawerOpen] = useState<boolean>(false);
 
   // AoE configuration state
   const [aoeSpellName, setAoeSpellName] = useState<string>("Fireball");
@@ -174,15 +175,23 @@ export function CombatActionPanel({
       ]
     : [];
 
-  // Sync default weapon & DC when active character/companion changes
+  const readyWeapons = activeCharacter
+    ? activeCharacter.weapons.filter((w) => !w.isStowed)
+    : [];
+  const stowedWeaponsCount = activeCharacter
+    ? activeCharacter.weapons.length - readyWeapons.length
+    : 0;
+
+  // Sync default weapon & DC when active character/companion or stowed loadout changes
   useEffect(() => {
     if (!activeCharacter) {
       setSelectedWeaponId("");
       return;
     }
-    const stillValid = activeCharacter.weapons.some((w) => w.id === selectedWeaponId);
+    const available = activeCharacter.weapons.filter((w) => !w.isStowed);
+    const stillValid = available.some((w) => w.id === selectedWeaponId);
     if (!stillValid) {
-      setSelectedWeaponId(activeCharacter.weapons[0]?.id ?? "");
+      setSelectedWeaponId(available[0]?.id ?? "");
     }
     if (activeCharacter.spellCasters.length > 0) {
       setAoeSaveDc(String(activeCharacter.spellCasters[0].spellDc));
@@ -363,10 +372,20 @@ export function CombatActionPanel({
     : null;
   const activeVariant = spellDictMatch?.variants?.[selectedVariantIdx];
 
+  const handleToggleWeaponStowed = (weaponId: string) => {
+    if (!activeCharacter) return;
+    onUpdateCharacter({
+      ...activeCharacter,
+      weapons: activeCharacter.weapons.map((w) =>
+        w.id === weaponId ? { ...w, isStowed: !w.isStowed } : w
+      ),
+    });
+  };
+
   const handleLogDegree = (degree: DegreeOfSuccess) => {
     const actorName = activeCharacter?.name ?? "Unknown Actor";
     const actorCharacterKey = activeCharacter?.characterKey ?? "unknown";
-    const weapon = activeCharacter?.weapons.find((w) => w.id === selectedWeaponId);
+    const weapon = readyWeapons.find((w) => w.id === selectedWeaponId);
 
     const parsedDamage = damageInput.trim() ? Number(damageInput) : undefined;
     const validDamage =
@@ -727,11 +746,58 @@ export function CombatActionPanel({
             {!selectedTactical &&
               (mode === "weapon" ? (
                 <>
-                  <label className="field-label" htmlFor="weapon-select">
-                    {isReaction && reactionPreset === "Custom"
-                      ? "Custom Reaction Name"
-                      : "Weapon"}
-                  </label>
+                  <div className="card-header">
+                    <label className="field-label" htmlFor="weapon-select">
+                      {isReaction && reactionPreset === "Custom"
+                        ? "Custom Reaction Name"
+                        : "Weapon (Ready)"}
+                    </label>
+                    {activeCharacter && activeCharacter.weapons.length > 0 && (
+                      <button
+                        type="button"
+                        className="aon-link"
+                        style={{
+                          background: "none",
+                          border: "none",
+                          cursor: "pointer",
+                          padding: 0,
+                        }}
+                        onClick={() => setGearDrawerOpen((v) => !v)}
+                      >
+                        {gearDrawerOpen
+                          ? "Hide Draw/Stow"
+                          : stowedWeaponsCount > 0
+                          ? `Draw / Stow (${stowedWeaponsCount} stowed)`
+                          : "Draw / Stow"}
+                      </button>
+                    )}
+                  </div>
+
+                  {gearDrawerOpen &&
+                    activeCharacter &&
+                    activeCharacter.weapons.length > 0 && (
+                      <div className="gear-toggle-strip">
+                        {activeCharacter.weapons.map((w) => (
+                          <button
+                            key={w.id}
+                            type="button"
+                            className={`cond-chip ${
+                              w.isStowed ? "" : "cond-chip-active"
+                            }`}
+                            aria-pressed={!w.isStowed}
+                            onClick={() => handleToggleWeaponStowed(w.id)}
+                            title={
+                              w.isStowed
+                                ? "Click to Draw (show in dropdown)"
+                                : "Click to Stow (hide from dropdown)"
+                            }
+                          >
+                            {w.display} {w.isStowed ? "(Stowed)" : "✓"}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+
                   {isReaction &&
                   (reactionPreset === "Custom" ||
                     reactionPreset === "Shield Block" ||
@@ -745,20 +811,27 @@ export function CombatActionPanel({
                       onChange={(e) => setCustomActionName(e.target.value)}
                     />
                   ) : activeCharacter && activeCharacter.weapons.length > 0 ? (
-                    <select
-                      id="weapon-select"
-                      className="select"
-                      value={selectedWeaponId}
-                      onChange={(e) => setSelectedWeaponId(e.target.value)}
-                    >
-                      {activeCharacter.weapons.map((w) => (
-                        <option key={w.id} value={w.id}>
-                          {w.display} (+{w.attackBonus} · {w.damageDie}
-                          {w.damageBonus >= 0 ? `+${w.damageBonus}` : w.damageBonus}{" "}
-                          {w.damageType})
-                        </option>
-                      ))}
-                    </select>
+                    readyWeapons.length > 0 ? (
+                      <select
+                        id="weapon-select"
+                        className="select"
+                        value={selectedWeaponId}
+                        onChange={(e) => setSelectedWeaponId(e.target.value)}
+                      >
+                        {readyWeapons.map((w) => (
+                          <option key={w.id} value={w.id}>
+                            {w.display} (+{w.attackBonus} · {w.damageDie}
+                            {w.damageBonus >= 0 ? `+${w.damageBonus}` : w.damageBonus}{" "}
+                            {w.damageType})
+                          </option>
+                        ))}
+                      </select>
+                    ) : (
+                      <div className="empty-state-inline">
+                        All weapons are stowed. Click <strong>Draw / Stow</strong> above
+                        to ready a weapon, or log an Unarmed Strike.
+                      </div>
+                    )
                   ) : (
                     <input
                       id="weapon-select"

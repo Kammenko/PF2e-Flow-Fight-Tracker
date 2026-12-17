@@ -57,6 +57,7 @@ export interface WeaponEntry {
   potencyRune: number;
   strikingRune: string;
   isRanged: boolean;
+  isStowed?: boolean;
   traits: string[];
 }
 

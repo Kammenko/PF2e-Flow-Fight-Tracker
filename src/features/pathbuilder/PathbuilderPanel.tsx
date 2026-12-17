@@ -299,21 +299,50 @@ export function PathbuilderPanel({
             <h3 className="card-title">
               <Swords size={14} /> Attacks &amp; Weapons
             </h3>
+            <span className="badge">
+              {activeCharacter.weapons.filter((w) => !w.isStowed).length}/
+              {activeCharacter.weapons.length} Ready
+            </span>
           </div>
           <div className="list-stack">
-            {activeCharacter.weapons.map((w) => (
-              <div key={w.id} className="list-row">
-                <div>
-                  <div className="row-title">{w.display}</div>
-                  <div className="row-sub">
-                    +{w.attackBonus} to hit · {w.damageDie}
-                    {w.damageBonus >= 0 ? `+${w.damageBonus}` : w.damageBonus}{" "}
-                    {w.damageType}
+            {[...activeCharacter.weapons]
+              .sort((a, b) => Number(Boolean(a.isStowed)) - Number(Boolean(b.isStowed)))
+              .map((w) => (
+                <div
+                  key={w.id}
+                  className={`list-row ${w.isStowed ? "list-row-stowed" : ""}`}
+                >
+                  <div>
+                    <div className="row-title">{w.display}</div>
+                    <div className="row-sub">
+                      +{w.attackBonus} to hit · {w.damageDie}
+                      {w.damageBonus >= 0 ? `+${w.damageBonus}` : w.damageBonus}{" "}
+                      {w.damageType} · {w.isRanged ? "Ranged" : "Melee"}
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    className={`btn btn-xs ${w.isStowed ? "btn-ghost" : "btn-secondary"}`}
+                    onClick={() =>
+                      onUpdateCharacter({
+                        ...activeCharacter,
+                        weapons: activeCharacter.weapons.map((item) =>
+                          item.id === w.id
+                            ? { ...item, isStowed: !item.isStowed }
+                            : item
+                        ),
+                      })
+                    }
+                    title={
+                      w.isStowed
+                        ? "Mark ready (shows in Combat weapon dropdown)"
+                        : "Stow weapon (hides from Combat weapon dropdown)"
+                    }
+                  >
+                    {w.isStowed ? "Stowed" : "Ready"}
+                  </button>
                 </div>
-                <span className="pill">{w.isRanged ? "Ranged" : "Melee"}</span>
-              </div>
-            ))}
+              ))}
           </div>
         </section>
       )}

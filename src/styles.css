@@ -1105,3 +1105,17 @@ body,
   color: #86efac;
   font-weight: 600;
 }
+
+.list-row-stowed {
+  opacity: 0.55;
+}
+
+.gear-toggle-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding: 7px 8px;
+  border-radius: 7px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
