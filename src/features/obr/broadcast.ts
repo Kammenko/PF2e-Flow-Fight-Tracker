@@ -1,0 +1,232 @@
+import OBR from "@owlbear-rodeo/sdk";
+import { BROADCAST_CHANNELS } from "../../core/constants";
+import type {
+  CastFlashPayload,
+  CombatEvent,
+  PlayerSheetAssignedPayload,
+  SaveRequestPayload,
+  SaveResolvedPayload,
+  SheetSyncRequestPayload,
+} from "../../core/types";
+
+type Listener<T> = (payload: T) => void;
+
+// Local in-memory bus so standalone mode and same-tab GM self-casts work seamlessly
+const localListeners = {
+  saveRequested: new Set<Listener<SaveRequestPayload>>(),
+  saveResolved: new Set<Listener<SaveResolvedPayload>>(),
+  combatEvent: new Set<Listener<CombatEvent>>(),
+  castFlash: new Set<Listener<CastFlashPayload>>(),
+  playerSheetAssigned: new Set<Listener<PlayerSheetAssignedPayload>>(),
+  sheetSyncRequest: new Set<Listener<SheetSyncRequestPayload>>(),
+};
+
+export async function broadcastSaveRequested(
+  payload: SaveRequestPayload
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.SAVE_REQUESTED,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.saveRequested.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastSaveResolved(
+  payload: SaveResolvedPayload
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.SAVE_RESOLVED,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.saveResolved.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastCombatEvent(
+  payload: CombatEvent
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.COMBAT_EVENT,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.combatEvent.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastCastFlash(
+  payload: CastFlashPayload
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.CAST_FLASH,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.castFlash.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastPlayerSheetAssigned(
+  payload: PlayerSheetAssignedPayload
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.PLAYER_SHEET_ASSIGNED,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.playerSheetAssigned.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastSheetSyncRequest(
+  payload: SheetSyncRequestPayload
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.SHEET_SYNC_REQUEST,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.sheetSyncRequest.forEach((fn) => fn(payload));
+  }
+}
+
+export function subscribeSaveRequested(
+  handler: Listener<SaveRequestPayload>
+): () => void {
+  localListeners.saveRequested.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.SAVE_REQUESTED,
+      (event) => {
+        handler(event.data as SaveRequestPayload);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.saveRequested.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribeSaveResolved(
+  handler: Listener<SaveResolvedPayload>
+): () => void {
+  localListeners.saveResolved.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.SAVE_RESOLVED,
+      (event) => {
+        handler(event.data as SaveResolvedPayload);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.saveResolved.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribeCombatEvent(
+  handler: Listener<CombatEvent>
+): () => void {
+  localListeners.combatEvent.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.COMBAT_EVENT,
+      (event) => {
+        handler(event.data as CombatEvent);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.combatEvent.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribeCastFlash(
+  handler: Listener<CastFlashPayload>
+): () => void {
+  localListeners.castFlash.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.CAST_FLASH,
+      (event) => {
+        handler(event.data as CastFlashPayload);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.castFlash.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribePlayerSheetAssigned(
+  handler: Listener<PlayerSheetAssignedPayload>
+): () => void {
+  localListeners.playerSheetAssigned.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.PLAYER_SHEET_ASSIGNED,
+      (event) => {
+        handler(event.data as PlayerSheetAssignedPayload);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.playerSheetAssigned.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribeSheetSyncRequest(
+  handler: Listener<SheetSyncRequestPayload>
+): () => void {
+  localListeners.sheetSyncRequest.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.SHEET_SYNC_REQUEST,
+      (event) => {
+        handler(event.data as SheetSyncRequestPayload);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.sheetSyncRequest.delete(handler);
+    unsubObr?.();
+  };
+}

@@ -1,0 +1,24 @@
+export const EXTENSION_ID = "com.pf2eflow.fight-tracker";
+
+export const BROADCAST_CHANNELS = {
+  SAVE_REQUESTED: `${EXTENSION_ID}/save-requested`,
+  SAVE_RESOLVED: `${EXTENSION_ID}/save-resolved`,
+  COMBAT_EVENT: `${EXTENSION_ID}/combat-event`,
+  CAST_FLASH: `${EXTENSION_ID}/cast-flash`,
+  PLAYER_SHEET_ASSIGNED: `${EXTENSION_ID}/player-sheet-assigned`,
+  SHEET_SYNC_REQUEST: `${EXTENSION_ID}/sheet-sync-request`,
+} as const;
+
+export const CONTEXT_MENU_ID = `${EXTENSION_ID}/log-action-on-target`;
+export const AOE_TOOL_ID = `${EXTENSION_ID}/aoe-tool`;
+export const AOE_TOOL_MODE_ID = `${EXTENSION_ID}/aoe-target-mode`;
+
+export const DB_NAME = "pf2e-flow-fight-tracker";
+export const DB_VERSION = 3;
+
+export const DEGREE_META = {
+  crit_success: { label: "Crit Success", saveLabel: "Crit Pass", short: "CS", color: "#22c55e" },
+  success: { label: "Success", saveLabel: "Pass", short: "S", color: "#38bdf8" },
+  fail: { label: "Fail", saveLabel: "Fail", short: "F", color: "#f59e0b" },
+  crit_fail: { label: "Crit Fail", saveLabel: "Crit Fail", short: "CF", color: "#ef4444" },
+} as const;
