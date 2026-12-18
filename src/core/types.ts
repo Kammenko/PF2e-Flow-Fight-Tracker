@@ -126,6 +126,34 @@ export interface FocusSpellGroup {
   focusSpells: string[];
 }
 
+export interface ConditionEntry {
+  name: string;
+  value?: number;
+  roundsRemaining?: number;
+}
+
+export interface PersistentDamageEntry {
+  id: string;
+  formula: string;
+  damageType: string;
+  flatCheckDc: number;
+}
+
+export type TargetConcealment = "concealed" | "hidden";
+
+export interface PcVitalsPatchPayload {
+  characterKey: string;
+  senderPlayerId: string;
+  currentHp?: number;
+  shield?: ShieldState;
+  activeConditions?: ConditionEntry[];
+  persistentDamage?: PersistentDamageEntry[];
+  dying?: number;
+  wounded?: number;
+  heroPoints?: number;
+  updatedAt: number;
+}
+
 export interface CharacterSheet {
   id: string;
   characterKey: string;
@@ -144,7 +172,11 @@ export interface CharacterSheet {
   spellCasters: SpellCasterEntry[];
   focusSpellGroups?: FocusSpellGroup[];
   combatFeats?: CharacterCombatFeats;
-  activeConditions?: string[];
+  activeConditions?: Array<string | ConditionEntry>;
+  persistentDamage?: PersistentDamageEntry[];
+  heroPoints?: number;
+  dying?: number;
+  wounded?: number;
   linkedTokenId?: string;
   sourceUrl?: string;
   importedAt: number;
@@ -311,6 +343,7 @@ export interface FightSession {
   createdAt: number;
   updatedAt: number;
   setting?: string;
+  targetConcealment?: Record<string, TargetConcealment>;
   events: CombatEvent[];
 }
 
