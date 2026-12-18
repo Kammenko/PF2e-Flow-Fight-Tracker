@@ -28,6 +28,7 @@ import {
 } from "./urlFetcher";
 import { ConditionChips } from "../combat/ConditionChips";
 import { applyHpChangeWithDying } from "../combat/conditions";
+import { HpMathBar } from "../combat/HpMathBar";
 import { isShieldBroken, SHIELD_PRESETS } from "../combat/turnEconomy";
 
 interface PathbuilderPanelProps {
@@ -85,6 +86,7 @@ export function PathbuilderPanel({
   const [shieldHardness, setShieldHardness] = useState("5");
   const [shieldMaxHp, setShieldMaxHp] = useState("20");
   const [shieldBt, setShieldBt] = useState("10");
+  const [hpDeltaInput, setHpDeltaInput] = useState("");
 
   const openShieldEditor = () => {
     const s = activeCharacter?.shield;
@@ -285,6 +287,53 @@ export function PathbuilderPanel({
               </button>
             </div>
           </div>
+        </div>
+
+        {/* Quick HP Damage / Heal Box with Fast Math (½, 2×, -R) */}
+        <div className="hp-quick-row">
+          <input
+            className="input input-xs"
+            type="number"
+            min={0}
+            placeholder="HP dmg / heal"
+            value={hpDeltaInput}
+            onChange={(e) => setHpDeltaInput(e.target.value)}
+          />
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            disabled={!hpDeltaInput.trim() || Number(hpDeltaInput) <= 0}
+            onClick={() => {
+              const amt = Number(hpDeltaInput);
+              if (!Number.isFinite(amt) || amt <= 0) return;
+              const res = applyHpChangeWithDying(
+                activeCharacter,
+                activeCharacter.currentHp - amt
+              );
+              onUpdateCharacter(res.sheet);
+              setHpDeltaInput("");
+            }}
+          >
+            − Dmg
+          </button>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            disabled={!hpDeltaInput.trim() || Number(hpDeltaInput) <= 0}
+            onClick={() => {
+              const amt = Number(hpDeltaInput);
+              if (!Number.isFinite(amt) || amt <= 0) return;
+              const res = applyHpChangeWithDying(
+                activeCharacter,
+                activeCharacter.currentHp + amt
+              );
+              onUpdateCharacter(res.sheet);
+              setHpDeltaInput("");
+            }}
+          >
+            + Heal
+          </button>
+          <HpMathBar value={hpDeltaInput} onChange={setHpDeltaInput} compact />
         </div>
 
         {/* Hero Points (0-3) + Dying (0-4) / Wounded (0-3) */}

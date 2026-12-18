@@ -1,16 +1,20 @@
 import { useState } from "react";
-import { ShieldAlert, Check, Trash2 } from "lucide-react";
+import { ShieldAlert, Check, Trash2, Undo2 } from "lucide-react";
 import { DEGREE_META } from "../../core/constants";
 import type {
   DegreeOfSuccess,
   SaveRequestPayload,
   SaveTargetOutcome,
 } from "../../core/types";
+import { HpMathBar } from "../combat/HpMathBar";
 
 interface GmSaveQueueProps {
   pendingSaves: SaveRequestPayload[];
   onResolveSave: (request: SaveRequestPayload, outcomes: SaveTargetOutcome[]) => void;
   onDismissSave: (requestId: string) => void;
+  canUndo?: boolean;
+  undoLabel?: string;
+  onUndo?: () => void;
 }
 
 const SAVE_DEGREES: DegreeOfSuccess[] = ["crit_success", "success", "fail", "crit_fail"];
@@ -42,6 +46,9 @@ export function GmSaveQueue({
   pendingSaves,
   onResolveSave,
   onDismissSave,
+  canUndo = false,
+  undoLabel,
+  onUndo,
 }: GmSaveQueueProps) {
   const [drafts, setDrafts] = useState<Record<string, Record<string, DraftTargetState>>>(
     {}
@@ -107,12 +114,27 @@ export function GmSaveQueue({
 
   if (pendingSaves.length === 0) {
     return (
-      <div className="empty-state">
-        <ShieldAlert size={20} style={{ marginBottom: 6, opacity: 0.7 }} />
-        <div>No pending save requests.</div>
-        <div className="row-sub" style={{ marginTop: 4 }}>
-          When a player casts an AoE spell on the map, caught tokens appear here for IRL
-          GM save resolution.
+      <div className="panel-stack">
+        {canUndo && onUndo && (
+          <div className="card-header">
+            <span className="row-sub">Pending Saves Queue</span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={onUndo}
+              title={undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : "Undo last action (Ctrl+Z)"}
+            >
+              <Undo2 size={11} /> Undo
+            </button>
+          </div>
+        )}
+        <div className="empty-state">
+          <ShieldAlert size={20} style={{ marginBottom: 6, opacity: 0.7 }} />
+          <div>No pending save requests.</div>
+          <div className="row-sub" style={{ marginTop: 4 }}>
+            When a player casts an AoE spell on the map, caught tokens appear here for IRL
+            GM save resolution.
+          </div>
         </div>
       </div>
     );
@@ -120,6 +142,21 @@ export function GmSaveQueue({
 
   return (
     <div className="panel-stack">
+      {canUndo && onUndo && (
+        <div className="card-header">
+          <span className="row-sub">
+            {pendingSaves.length} pending save{pendingSaves.length === 1 ? "" : "s"}
+          </span>
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={onUndo}
+            title={undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : "Undo last action (Ctrl+Z)"}
+          >
+            <Undo2 size={11} /> Undo
+          </button>
+        </div>
+      )}
       {pendingSaves.map((req) => {
         const allPicked =
           req.targets.length === 0 ||
@@ -186,35 +223,49 @@ export function GmSaveQueue({
                           </button>
                         ))}
                       </div>
-                      <div className="two-col">
-                        <input
-                          className="input input-xs"
-                          type="number"
-                          min={0}
-                          placeholder="Damage taken"
+                      <div className="stack-xs">
+                        <div className="two-col">
+                          <input
+                            className="input input-xs"
+                            type="number"
+                            min={0}
+                            placeholder="Damage taken"
+                            value={state.damage}
+                            onChange={(e) =>
+                              updateDraft(
+                                req.id,
+                                target.tokenId,
+                                { damage: e.target.value },
+                                req.rolledDamage
+                              )
+                            }
+                          />
+                          <input
+                            className="input input-xs"
+                            type="text"
+                            placeholder="Condition (e.g. Frightened 2)"
+                            value={state.condition}
+                            onChange={(e) =>
+                              updateDraft(
+                                req.id,
+                                target.tokenId,
+                                { condition: e.target.value },
+                                req.rolledDamage
+                              )
+                            }
+                          />
+                        </div>
+                        <HpMathBar
                           value={state.damage}
-                          onChange={(e) =>
+                          onChange={(next) =>
                             updateDraft(
                               req.id,
                               target.tokenId,
-                              { damage: e.target.value },
+                              { damage: next },
                               req.rolledDamage
                             )
                           }
-                        />
-                        <input
-                          className="input input-xs"
-                          type="text"
-                          placeholder="Condition (e.g. Frightened 2)"
-                          value={state.condition}
-                          onChange={(e) =>
-                            updateDraft(
-                              req.id,
-                              target.tokenId,
-                              { condition: e.target.value },
-                              req.rolledDamage
-                            )
-                          }
+                          compact
                         />
                       </div>
                     </div>

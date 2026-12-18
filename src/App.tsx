@@ -71,6 +71,11 @@ import {
   spendActionPips,
   type TurnEconomyState,
 } from "./features/combat/turnEconomy";
+import {
+  popUndoEntry,
+  pushUndoEntry,
+  type UndoEntry,
+} from "./features/combat/undoStack";
 import { PathbuilderPanel } from "./features/pathbuilder/PathbuilderPanel";
 import { CombatActionPanel } from "./features/combat/CombatActionPanel";
 import { GmSaveQueue } from "./features/gm/GmSaveQueue";
@@ -107,6 +112,8 @@ export function App() {
   const [turnEconomyByChar, setTurnEconomyByChar] = useState<
     Record<string, TurnEconomyState>
   >({});
+  const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
+  const [undoToast, setUndoToast] = useState<string | null>(null);
   const [aoePreview, setAoePreview] = useState<AoeLivePreviewState>({
     squaresCount: 0,
     caughtTargets: [],
@@ -877,13 +884,32 @@ export function App() {
 
   const handleLogCombatEvent = useCallback(
     (event: CombatEvent) => {
+      const charKey = event.actorCharacterKey;
+      const prevEco = turnEconomyByChar[charKey] ?? createFreshTurnEconomy();
+      const prevRes = resourcesMap[charKey];
+      const prevChar = latestRef.current.characters.find(
+        (c) => c.characterKey === charKey
+      );
+      setUndoStack((prev) =>
+        pushUndoEntry(prev, {
+          id: crypto.randomUUID(),
+          label: event.actionName,
+          timestamp: Date.now(),
+          eventId: event.id,
+          sessionId: latestRef.current.activeSessionId,
+          characterKey: charKey,
+          previousTurnEconomy: prevEco,
+          previousResources: prevRes ? { ...prevRes, expendedSlots: { ...prevRes.expendedSlots } } : undefined,
+          previousCharacter: prevChar,
+        })
+      );
       setLatestEventId(event.id);
       if (isGm) {
         appendEventToActiveSession(event);
       }
       void broadcastCombatEvent(event);
     },
-    [isGm, appendEventToActiveSession]
+    [isGm, appendEventToActiveSession, turnEconomyByChar, resourcesMap]
   );
 
   const handleResolveSave = useCallback(
@@ -936,7 +962,21 @@ export function App() {
       setPendingSaves((prev) => prev.filter((p) => p.id !== request.id));
       void localStore.deletePendingSave(request.id);
 
-      handleLogCombatEvent(event);
+      setUndoStack((prev) =>
+        pushUndoEntry(prev, {
+          id: crypto.randomUUID(),
+          label: `${request.spellName} (GM Save)`,
+          timestamp: Date.now(),
+          eventId: event.id,
+          sessionId: latestRef.current.activeSessionId,
+          restoredPendingSave: request,
+        })
+      );
+      setLatestEventId(event.id);
+      if (isGm) {
+        appendEventToActiveSession(event);
+      }
+      void broadcastCombatEvent(event);
       void broadcastSaveResolved({
         requestId: request.id,
         resolvedAt: Date.now(),
@@ -944,7 +984,7 @@ export function App() {
         outcomes,
       });
     },
-    [handleLogCombatEvent, obr.playerId, pendingMovements]
+    [isGm, appendEventToActiveSession, obr.playerId, pendingMovements]
   );
 
   const handleDismissSave = useCallback((requestId: string) => {
@@ -992,6 +1032,104 @@ export function App() {
       });
     },
     [activeTurnEconomyKey]
+  );
+
+  const handleUndo = useCallback(() => {
+    const { entry, nextStack } = popUndoEntry(undoStack);
+    if (!entry) return;
+    setUndoStack(nextStack);
+
+    const restoredParts: string[] = [];
+
+    if (entry.eventId) {
+      setFightSessions((prev) =>
+        prev.map((s) => {
+          if (s.id !== entry.sessionId) return s;
+          if (!s.events.some((e) => e.id === entry.eventId)) return s;
+          const updated: FightSession = {
+            ...s,
+            updatedAt: Date.now(),
+            events: s.events.filter((e) => e.id !== entry.eventId),
+          };
+          void localStore.saveFightSession(updated);
+          return updated;
+        })
+      );
+    }
+
+    if (entry.characterKey && entry.previousTurnEconomy) {
+      const key = entry.characterKey;
+      const eco = entry.previousTurnEconomy;
+      setTurnEconomyByChar((prev) => ({ ...prev, [key]: eco }));
+      restoredParts.push("restored action pips/MAP");
+    }
+
+    if (entry.characterKey && entry.previousResources) {
+      const key = entry.characterKey;
+      const res = entry.previousResources;
+      setResourcesMap((prev) => ({ ...prev, [key]: res }));
+      void localStore.saveResources(res);
+      restoredParts.push("restored spell/focus resources");
+    }
+
+    if (entry.previousCharacter) {
+      const sheet = entry.previousCharacter;
+      setCharacters((prev) =>
+        prev.map((c) => (c.characterKey === sheet.characterKey ? sheet : c))
+      );
+      void localStore.saveCharacter(sheet);
+    }
+
+    if (entry.restoredPendingSave) {
+      const req = entry.restoredPendingSave;
+      setPendingSaves((prev) =>
+        prev.some((p) => p.id === req.id) ? prev : [req, ...prev]
+      );
+      void localStore.savePendingSave(req);
+      restoredParts.push("restored to Pending Saves");
+    }
+
+    const detail = restoredParts.length > 0 ? ` — ${restoredParts.join(", ")}` : "";
+    setUndoToast(`Undid ${entry.label}${detail}`);
+  }, [undoStack]);
+
+  useEffect(() => {
+    if (!undoToast) return;
+    const t = window.setTimeout(() => setUndoToast(null), 3500);
+    return () => window.clearTimeout(t);
+  }, [undoToast]);
+
+  // Ctrl+Z / Cmd+Z shortcut (disabled while typing inside form controls)
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.key.toLowerCase() !== "z") {
+        return;
+      }
+      const el = document.activeElement as HTMLElement | null;
+      const tag = el?.tagName?.toUpperCase();
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        el?.isContentEditable
+      ) {
+        return;
+      }
+      if (undoStack.length > 0) {
+        e.preventDefault();
+        handleUndo();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [undoStack.length, handleUndo]);
+
+  const allyTokenIds = useMemo(
+    () =>
+      characters
+        .map((c) => c.linkedTokenId)
+        .filter((id): id is string => Boolean(id)),
+    [characters]
   );
 
   const activeSessionBeatsCount = activeFightSession?.events.length ?? 0;
@@ -1124,6 +1262,11 @@ export function App() {
       )}
 
       <main className="app-content">
+        {undoToast && (
+          <div className="alert alert-success" style={{ marginBottom: 8 }}>
+            <span>↩ {undoToast}</span>
+          </div>
+        )}
         {activeTab === "combat" && (
           <CombatActionPanel
             isGm={isGm}
@@ -1153,6 +1296,10 @@ export function App() {
             onLogCombatEvent={handleLogCombatEvent}
             targetConcealment={activeFightSession?.targetConcealment}
             onSetTargetConcealment={handleSetTargetConcealment}
+            allyTokenIds={allyTokenIds}
+            canUndo={undoStack.length > 0}
+            undoLabel={undoStack[undoStack.length - 1]?.label}
+            onUndo={handleUndo}
           />
         )}
 
@@ -1204,6 +1351,9 @@ export function App() {
             pendingSaves={pendingSaves}
             onResolveSave={handleResolveSave}
             onDismissSave={handleDismissSave}
+            canUndo={undoStack.length > 0}
+            undoLabel={undoStack[undoStack.length - 1]?.label}
+            onUndo={handleUndo}
           />
         )}
 

@@ -18,6 +18,8 @@ import {
   AlertTriangle,
   EyeOff,
   Skull,
+  Undo2,
+  ShieldOff,
 } from "lucide-react";
 import { DEGREE_META } from "../../core/constants";
 import type {
@@ -53,10 +55,13 @@ import {
   buildSpatialSummary,
   computeAoeArea,
   findOverlappingTokens,
+  isFlanked,
+  type TokenFootprint,
 } from "../aoe/pf2eGrid";
 import { broadcastCastFlash, broadcastSaveRequested } from "../obr/broadcast";
 import { ConditionChips } from "./ConditionChips";
 import { FightSessionBar } from "./FightSessionBar";
+import { HpMathBar } from "./HpMathBar";
 import {
   applyHpChangeWithDying,
   clearStartOfTurnConditions,
@@ -116,6 +121,26 @@ interface CombatActionPanelProps {
   onAoeCastSimulated?: (payload: SaveRequestPayload) => void;
   targetConcealment?: Record<string, TargetConcealment>;
   onSetTargetConcealment?: (tokenId: string, level: TargetConcealment | null) => void;
+  allyTokenIds?: string[];
+  canUndo?: boolean;
+  undoLabel?: string;
+  onUndo?: () => void;
+}
+
+function tokenToFootprint(token: TokenRef): TokenFootprint {
+  const w = Math.max(1, token.gridSize?.width ?? 1);
+  const h = Math.max(1, token.gridSize?.height ?? 1);
+  const minX = token.gridCell?.x ?? Math.floor(token.position.x / 150);
+  const minY = token.gridCell?.y ?? Math.floor(token.position.y / 150);
+  const maxX = minX + w - 1;
+  const maxY = minY + h - 1;
+  const cells = [];
+  for (let x = minX; x <= maxX; x++) {
+    for (let y = minY; y <= maxY; y++) {
+      cells.push({ x, y });
+    }
+  }
+  return { minX, minY, maxX, maxY, cells };
 }
 
 const DEGREES: DegreeOfSuccess[] = ["crit_success", "success", "fail", "crit_fail"];
@@ -150,6 +175,10 @@ export function CombatActionPanel({
   onAoeCastSimulated,
   targetConcealment,
   onSetTargetConcealment,
+  allyTokenIds = [],
+  canUndo = false,
+  undoLabel,
+  onUndo,
 }: CombatActionPanelProps) {
   const [mode, setMode] = useState<ActionMode>("weapon");
 
@@ -575,6 +604,21 @@ export function CombatActionPanel({
       }
     }
 
+    const selectedWeaponObj = readyWeapons.find((w) => w.id === selectedWeaponId);
+    const isFlankingStrike =
+      mode === "weapon" &&
+      !selectedTactical &&
+      !selectedWeaponObj?.isRanged &&
+      flankStatus.flanked;
+
+    if (isFlankingStrike) {
+      const flankNote = flankStatus.allyName
+        ? `Flanked with ${flankStatus.allyName} (Off-Guard -2 AC)`
+        : "Flanked (Off-Guard -2 AC)";
+      combinedNotes = combinedNotes ? `${combinedNotes} · ${flankNote}` : flankNote;
+      conditions = conditions ? [...conditions, "Flanked"] : ["Flanked"];
+    }
+
     const actorConditions = getEffectiveConditions(updatedSheet);
     const movementContext = pendingMovement?.summary;
     const resolvedDamageType =
@@ -807,6 +851,39 @@ export function CombatActionPanel({
   const selectedTargetConcealment = selectedTarget
     ? targetConcealment?.[selectedTarget.id]
     : undefined;
+
+  const flankStatus = (() => {
+    if (!selectedTarget || !effectiveCasterTokenId) {
+      return { flanked: false as const, allyName: undefined as string | undefined };
+    }
+    const attackerToken = sceneTokens.find((t) => t.id === effectiveCasterTokenId);
+    if (!attackerToken || attackerToken.id === selectedTarget.id) {
+      return { flanked: false as const, allyName: undefined as string | undefined };
+    }
+    const allyTokens = sceneTokens.filter(
+      (t) =>
+        t.id !== attackerToken.id &&
+        t.id !== selectedTarget.id &&
+        allyTokenIds.includes(t.id)
+    );
+    if (allyTokens.length === 0) {
+      return { flanked: false as const, allyName: undefined as string | undefined };
+    }
+    const check = isFlanked(
+      tokenToFootprint(attackerToken),
+      tokenToFootprint(selectedTarget),
+      allyTokens.map(tokenToFootprint)
+    );
+    if (!check.flanked) {
+      return { flanked: false as const, allyName: undefined as string | undefined };
+    }
+    const allyName =
+      check.flankingAllyIndex !== undefined
+        ? allyTokens[check.flankingAllyIndex]?.name
+        : undefined;
+    return { flanked: true as const, allyName };
+  })();
+
   const activePersistent = activeCharacter?.persistentDamage ?? [];
   const activeDying = activeCharacter?.dying ?? 0;
   const activeWounded = activeCharacter?.wounded ?? 0;
@@ -890,6 +967,20 @@ export function CombatActionPanel({
                 );
               })}
             </div>
+          )}
+          {canUndo && onUndo && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={onUndo}
+              title={
+                undoLabel
+                  ? `Undo: ${undoLabel} (Ctrl+Z)`
+                  : "Undo last combat action (Ctrl+Z)"
+              }
+            >
+              <Undo2 size={11} /> Undo
+            </button>
           )}
           <button
             type="button"
@@ -1629,7 +1720,7 @@ export function CombatActionPanel({
               ))}
 
             <div className="two-col">
-              <div>
+              <div className="stack-xs">
                 <label className="field-label" htmlFor="dmg-input">
                   Damage / Healing (optional)
                 </label>
@@ -1642,6 +1733,7 @@ export function CombatActionPanel({
                   value={damageInput}
                   onChange={(e) => setDamageInput(e.target.value)}
                 />
+                <HpMathBar value={damageInput} onChange={setDamageInput} compact />
               </div>
               {mode === "spell_attack" && !selectedTactical && (
                 <div>
@@ -1676,6 +1768,19 @@ export function CombatActionPanel({
               onChange={(e) => setNotes(e.target.value)}
             />
           </div>
+
+          {/* Automatic PF2e Flanking Hint Badge */}
+          {mode === "weapon" && !selectedTactical && flankStatus.flanked && (
+            <div className="flank-banner" role="status">
+              <ShieldOff size={14} />
+              <span>
+                <strong>Off-Guard (Flanked −2 AC)</strong>
+                {flankStatus.allyName
+                  ? ` — flanking ${selectedTarget?.name} with ${flankStatus.allyName}`
+                  : ` — flanking ${selectedTarget?.name}`}
+              </span>
+            </div>
+          )}
 
           {/* High-Visibility Flat Check Banner for Concealed / Hidden Targets */}
           {selectedTarget && selectedTargetConcealment && (
