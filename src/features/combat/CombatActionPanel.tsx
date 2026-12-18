@@ -15,6 +15,9 @@ import {
   X,
   Shield,
   RotateCcw,
+  AlertTriangle,
+  EyeOff,
+  Skull,
 } from "lucide-react";
 import { DEGREE_META } from "../../core/constants";
 import type {
@@ -29,6 +32,7 @@ import type {
   SaveType,
   SpellActionVariant,
   StoredSpellMetadata,
+  TargetConcealment,
   TokenRef,
 } from "../../core/types";
 import {
@@ -54,10 +58,14 @@ import { broadcastCastFlash, broadcastSaveRequested } from "../obr/broadcast";
 import { ConditionChips } from "./ConditionChips";
 import { FightSessionBar } from "./FightSessionBar";
 import {
+  applyHpChangeWithDying,
+  clearStartOfTurnConditions,
   ensureSheetCondition,
   getEffectiveConditions,
   REACTION_PRESETS,
+  resolveDyingRecovery,
   TACTICAL_ACTIONS,
+  tickConditionsOnEndTurn,
   type ReactionPreset,
 } from "./conditions";
 import {
@@ -106,6 +114,8 @@ interface CombatActionPanelProps {
   onSaveSpellMetadata: (entry: StoredSpellMetadata) => void;
   onLogCombatEvent: (event: CombatEvent) => void;
   onAoeCastSimulated?: (payload: SaveRequestPayload) => void;
+  targetConcealment?: Record<string, TargetConcealment>;
+  onSetTargetConcealment?: (tokenId: string, level: TargetConcealment | null) => void;
 }
 
 const DEGREES: DegreeOfSuccess[] = ["crit_success", "success", "fail", "crit_fail"];
@@ -138,6 +148,8 @@ export function CombatActionPanel({
   onSaveSpellMetadata,
   onLogCombatEvent,
   onAoeCastSimulated,
+  targetConcealment,
+  onSetTargetConcealment,
 }: CombatActionPanelProps) {
   const [mode, setMode] = useState<ActionMode>("weapon");
 
@@ -155,6 +167,8 @@ export function CombatActionPanel({
   const [gearDrawerOpen, setGearDrawerOpen] = useState<boolean>(false);
   const [shieldBlockOpen, setShieldBlockOpen] = useState<boolean>(false);
   const [incomingBlockDamage, setIncomingBlockDamage] = useState<string>("");
+  const [persistentReminderDue, setPersistentReminderDue] = useState<boolean>(false);
+  const [dyingCritToggle, setDyingCritToggle] = useState<boolean>(false);
 
   // AoE configuration state
   const [aoeSpellName, setAoeSpellName] = useState<string>("Fireball");
@@ -391,14 +405,17 @@ export function CombatActionPanel({
     const nextCharHp = Math.max(0, activeCharacter.currentHp - overflow);
     const nextShieldHp = Math.max(0, shield.currentHp - overflow);
 
-    const updatedSheet: CharacterSheet = {
-      ...activeCharacter,
-      currentHp: nextCharHp,
-      shield: {
-        ...shield,
-        currentHp: nextShieldHp,
+    const hpTransition = applyHpChangeWithDying(
+      {
+        ...activeCharacter,
+        shield: {
+          ...shield,
+          currentHp: nextShieldHp,
+        },
       },
-    };
+      nextCharHp
+    );
+    const updatedSheet: CharacterSheet = hpTransition.sheet;
     onUpdateCharacter(updatedSheet);
 
     onUpdateTurnEconomy((prev) => ({
@@ -726,6 +743,75 @@ export function CombatActionPanel({
     );
   };
 
+  const handleEndTurn = () => {
+    onUpdateTurnEconomy(() => createFreshTurnEconomy());
+    if (!activeCharacter) return;
+
+    const ticked = tickConditionsOnEndTurn(activeCharacter);
+    const nextSheet = clearStartOfTurnConditions(ticked.sheet);
+    const changed =
+      ticked.expired.length > 0 ||
+      ticked.decremented.length > 0 ||
+      nextSheet.activeConditions?.length !== ticked.sheet.activeConditions?.length;
+
+    if (changed) {
+      onUpdateCharacter(nextSheet);
+    }
+
+    if ((nextSheet.persistentDamage ?? []).length > 0) {
+      setPersistentReminderDue(true);
+    } else {
+      setPersistentReminderDue(false);
+    }
+
+    const summaryParts: string[] = [];
+    if (ticked.decremented.length > 0) {
+      summaryParts.push(`ticked ${ticked.decremented.join(", ")}`);
+    }
+    if (ticked.expired.length > 0) {
+      summaryParts.push(`cleared ${ticked.expired.join(", ")}`);
+    }
+    if (nextSheet.activeConditions?.length !== ticked.sheet.activeConditions?.length) {
+      summaryParts.push("cleared Shield Raised");
+    }
+    if (summaryParts.length > 0) {
+      setLastLoggedBanner(`End Turn: ${summaryParts.join(" · ")}.`);
+    }
+  };
+
+  const handleResolvePersistent = (
+    id: string,
+    action: "recovered" | "keep" | "assisted"
+  ) => {
+    if (!activeCharacter) return;
+    const list = activeCharacter.persistentDamage ?? [];
+    if (action === "recovered") {
+      const remaining = list.filter((p) => p.id !== id);
+      onUpdateCharacter({ ...activeCharacter, persistentDamage: remaining });
+      if (remaining.length === 0) setPersistentReminderDue(false);
+      setLastLoggedBanner("Persistent damage recovered and cleared!");
+    } else if (action === "assisted") {
+      onUpdateCharacter({
+        ...activeCharacter,
+        persistentDamage: list.map((p) =>
+          p.id === id ? { ...p, flatCheckDc: 10 } : p
+        ),
+      });
+      setLastLoggedBanner("Persistent damage Assisted: flat check lowered to DC 10.");
+    } else {
+      setPersistentReminderDue(false);
+      setLastLoggedBanner("Persistent damage remains active for next turn.");
+    }
+  };
+
+  const selectedTargetConcealment = selectedTarget
+    ? targetConcealment?.[selectedTarget.id]
+    : undefined;
+  const activePersistent = activeCharacter?.persistentDamage ?? [];
+  const activeDying = activeCharacter?.dying ?? 0;
+  const activeWounded = activeCharacter?.wounded ?? 0;
+  const activeHeroPoints = activeCharacter?.heroPoints ?? 1;
+
   return (
     <div className="panel-stack">
       {/* Named Fight Session Selector (GM) */}
@@ -781,15 +867,184 @@ export function CombatActionPanel({
           </button>
         </div>
 
-        <button
-          type="button"
-          className="btn btn-secondary btn-xs"
-          onClick={() => onUpdateTurnEconomy(() => createFreshTurnEconomy())}
-          title="Reset all 3 action pips, Reaction (↺), and MAP strike counter"
-        >
-          <RotateCcw size={11} /> End Turn
-        </button>
+        <div className="btn-row">
+          {activeCharacter && (
+            <div className="hero-pips" title={`Hero Points: ${activeHeroPoints}/3`}>
+              {[1, 2, 3].map((pip) => {
+                const filled = pip <= activeHeroPoints;
+                return (
+                  <button
+                    key={pip}
+                    type="button"
+                    className={`hero-pip ${filled ? "hero-pip-filled" : ""}`}
+                    aria-label={`Hero Points ${pip}`}
+                    onClick={() =>
+                      onUpdateCharacter({
+                        ...activeCharacter,
+                        heroPoints: filled && pip === activeHeroPoints ? pip - 1 : pip,
+                      })
+                    }
+                  >
+                    ★
+                  </button>
+                );
+              })}
+            </div>
+          )}
+          <button
+            type="button"
+            className="btn btn-secondary btn-xs"
+            onClick={handleEndTurn}
+            title="Reset action pips/MAP, tick Frightened & durations, clear Shield Raised, and check Persistent Damage"
+          >
+            <RotateCcw size={11} /> End Turn
+          </button>
+        </div>
       </div>
+
+      {/* Dying Recovery Check Banner (DC 10 + Dying) */}
+      {activeCharacter && activeDying > 0 && (
+        <div className="reminder-banner reminder-banner-danger" role="alert">
+          <div className="card-header">
+            <span className="row-title">
+              <Skull size={13} /> Recovery Check: Roll flat check{" "}
+              <strong>DC {10 + activeDying}</strong>
+            </span>
+            <span className="pill pill-danger">
+              Dying {activeDying}/4 · Wounded {activeWounded}
+            </span>
+          </div>
+          <div className="btn-row" style={{ flexWrap: "wrap", gap: 4 }}>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() =>
+                onUpdateCharacter(resolveDyingRecovery(activeCharacter, "crit_success"))
+              }
+            >
+              Crit Pass (-2)
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() =>
+                onUpdateCharacter(resolveDyingRecovery(activeCharacter, "success"))
+              }
+            >
+              Pass (-1)
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() =>
+                onUpdateCharacter(resolveDyingRecovery(activeCharacter, "fail"))
+              }
+            >
+              Fail (+1)
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() =>
+                onUpdateCharacter(resolveDyingRecovery(activeCharacter, "crit_fail"))
+              }
+            >
+              Crit Fail (+2)
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              disabled={activeHeroPoints <= 0}
+              title={
+                activeHeroPoints > 0
+                  ? "Spend all Hero Points to stabilize at Dying 0 without increasing Wounded"
+                  : "No Hero Points remaining"
+              }
+              onClick={() =>
+                onUpdateCharacter(
+                  resolveDyingRecovery(activeCharacter, "stabilize_hero_point")
+                )
+              }
+            >
+              ★ Stabilize (Hero Pt)
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* 0 HP Dying Prompt (if HP is 0 and Dying not yet set) */}
+      {activeCharacter && activeCharacter.currentHp === 0 && activeDying === 0 && (
+        <div className="reminder-banner reminder-banner-warn">
+          <div className="card-header">
+            <span className="row-title">
+              <AlertTriangle size={13} /> At 0 HP — set Dying {Math.min(4, 1 + activeWounded + (dyingCritToggle ? 1 : 0))}?
+            </span>
+            <label className="checkbox-inline" style={{ fontSize: 11 }}>
+              <input
+                type="checkbox"
+                checked={dyingCritToggle}
+                onChange={(e) => setDyingCritToggle(e.target.checked)}
+              />
+              +1 Crit
+            </label>
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary btn-xs"
+            onClick={() => {
+              const res = applyHpChangeWithDying(activeCharacter, 0, {
+                wasCrit: dyingCritToggle,
+              });
+              onUpdateCharacter(res.sheet);
+              setDyingCritToggle(false);
+            }}
+          >
+            Apply Dying {Math.min(4, 1 + activeWounded + (dyingCritToggle ? 1 : 0))} + Unconscious/Prone
+          </button>
+        </div>
+      )}
+
+      {/* End-of-Turn Persistent Damage Reminder Banner */}
+      {activeCharacter && persistentReminderDue && activePersistent.length > 0 && (
+        <div className="reminder-banner reminder-banner-persistent" role="alert">
+          {activePersistent.map((pd) => (
+            <div key={pd.id} className="stack-xs">
+              <div className="row-title">
+                <Flame size={13} /> Persistent Damage: Roll{" "}
+                <strong>
+                  {pd.formula} {pd.damageType}
+                </strong>{" "}
+                (apply HP), then roll your <strong>DC {pd.flatCheckDc}</strong> flat check!
+              </div>
+              <div className="btn-row" style={{ flexWrap: "wrap", gap: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-xs"
+                  onClick={() => handleResolvePersistent(pd.id, "recovered")}
+                >
+                  Recovered (Clear)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  onClick={() => handleResolvePersistent(pd.id, "keep")}
+                >
+                  Still Burning (Keep)
+                </button>
+                {pd.flatCheckDc > 10 && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    onClick={() => handleResolvePersistent(pd.id, "assisted")}
+                  >
+                    Assisted (DC 10)
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Mode Selector */}
       <div className="segmented">
@@ -1119,9 +1374,57 @@ export function CombatActionPanel({
               {sceneTokens.map((token) => (
                 <option key={token.id} value={token.id}>
                   {token.name}
+                  {targetConcealment?.[token.id]
+                    ? ` [${targetConcealment[token.id] === "hidden" ? "Hidden DC 11" : "Concealed DC 5"}]`
+                    : ""}
                 </option>
               ))}
             </select>
+
+            {selectedTarget && onSetTargetConcealment && (
+              <div className="conceal-row">
+                <span className="row-sub">
+                  <EyeOff size={11} /> Target visibility:
+                </span>
+                <div className="btn-row">
+                  <button
+                    type="button"
+                    className={`cond-chip ${!selectedTargetConcealment ? "cond-chip-active" : ""}`}
+                    onClick={() => onSetTargetConcealment(selectedTarget.id, null)}
+                  >
+                    Observed
+                  </button>
+                  <button
+                    type="button"
+                    className={`cond-chip ${
+                      selectedTargetConcealment === "concealed" ? "cond-chip-active" : ""
+                    }`}
+                    onClick={() =>
+                      onSetTargetConcealment(
+                        selectedTarget.id,
+                        selectedTargetConcealment === "concealed" ? null : "concealed"
+                      )
+                    }
+                  >
+                    Concealed (DC 5)
+                  </button>
+                  <button
+                    type="button"
+                    className={`cond-chip ${
+                      selectedTargetConcealment === "hidden" ? "cond-chip-danger" : ""
+                    }`}
+                    onClick={() =>
+                      onSetTargetConcealment(
+                        selectedTarget.id,
+                        selectedTargetConcealment === "hidden" ? null : "hidden"
+                      )
+                    }
+                  >
+                    Hidden (DC 11)
+                  </button>
+                </div>
+              </div>
+            )}
 
             {!selectedTactical &&
               (mode === "weapon" ? (
@@ -1373,6 +1676,26 @@ export function CombatActionPanel({
               onChange={(e) => setNotes(e.target.value)}
             />
           </div>
+
+          {/* High-Visibility Flat Check Banner for Concealed / Hidden Targets */}
+          {selectedTarget && selectedTargetConcealment && (
+            <div className="flat-check-banner" role="alert">
+              <AlertTriangle size={14} />
+              <span>
+                {selectedTargetConcealment === "concealed" ? (
+                  <>
+                    <strong>Concealed ({selectedTarget.name}):</strong> Flat Check
+                    Required: Roll <strong>DC 5</strong> before rolling to hit.
+                  </>
+                ) : (
+                  <>
+                    <strong>Hidden ({selectedTarget.name}):</strong> Flat Check
+                    Required: Roll <strong>DC 11</strong> before rolling to hit.
+                  </>
+                )}
+              </span>
+            </div>
+          )}
 
           {/* 4-Degree Physical Dice Outcome Buttons */}
           <div className="degree-grid">
@@ -1679,6 +2002,48 @@ export function CombatActionPanel({
             </div>
           )}
         </section>
+      )}
+
+      {/* Always-accessible Active Persistent Damage Strip at bottom of Combat */}
+      {activeCharacter && !persistentReminderDue && activePersistent.length > 0 && (
+        <div className="reminder-banner reminder-banner-persistent">
+          {activePersistent.map((pd) => (
+            <div key={pd.id} className="stack-xs">
+              <div className="row-title">
+                <Flame size={12} /> Active Persistent:{" "}
+                <strong>
+                  {pd.formula} {pd.damageType}
+                </strong>{" "}
+                · End-of-turn flat check <strong>DC {pd.flatCheckDc}</strong>
+              </div>
+              <div className="btn-row" style={{ flexWrap: "wrap", gap: 4 }}>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-xs"
+                  onClick={() => handleResolvePersistent(pd.id, "recovered")}
+                >
+                  Recovered (Clear)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  onClick={() => handleResolvePersistent(pd.id, "keep")}
+                >
+                  Still Burning
+                </button>
+                {pd.flatCheckDc > 10 && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    onClick={() => handleResolvePersistent(pd.id, "assisted")}
+                  >
+                    Assisted (DC 10)
+                  </button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );

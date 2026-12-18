@@ -27,6 +27,7 @@ import {
   formatShortSourceUrl,
 } from "./urlFetcher";
 import { ConditionChips } from "../combat/ConditionChips";
+import { applyHpChangeWithDying } from "../combat/conditions";
 import { isShieldBroken, SHIELD_PRESETS } from "../combat/turnEconomy";
 
 interface PathbuilderPanelProps {
@@ -255,12 +256,13 @@ export function PathbuilderPanel({
                 type="button"
                 className="btn-icon"
                 aria-label="Decrease HP"
-                onClick={() =>
-                  onUpdateCharacter({
-                    ...activeCharacter,
-                    currentHp: Math.max(0, activeCharacter.currentHp - 1),
-                  })
-                }
+                onClick={() => {
+                  const res = applyHpChangeWithDying(
+                    activeCharacter,
+                    activeCharacter.currentHp - 1
+                  );
+                  onUpdateCharacter(res.sheet);
+                }}
               >
                 −
               </button>
@@ -271,13 +273,119 @@ export function PathbuilderPanel({
                 type="button"
                 className="btn-icon"
                 aria-label="Increase HP"
+                onClick={() => {
+                  const res = applyHpChangeWithDying(
+                    activeCharacter,
+                    activeCharacter.currentHp + 1
+                  );
+                  onUpdateCharacter(res.sheet);
+                }}
+              >
+                +
+              </button>
+            </div>
+          </div>
+        </div>
+
+        {/* Hero Points (0-3) + Dying (0-4) / Wounded (0-3) */}
+        <div className="vitals-meta-row">
+          <div className="vitals-group" title="Hero Points (0–3)">
+            <span className="field-label">Hero Pts</span>
+            <div className="hero-pips">
+              {[1, 2, 3].map((pip) => {
+                const hpCount = activeCharacter.heroPoints ?? 1;
+                const filled = pip <= hpCount;
+                return (
+                  <button
+                    key={pip}
+                    type="button"
+                    className={`hero-pip ${filled ? "hero-pip-filled" : ""}`}
+                    aria-label={`Set Hero Points to ${filled && pip === hpCount ? pip - 1 : pip}`}
+                    onClick={() =>
+                      onUpdateCharacter({
+                        ...activeCharacter,
+                        heroPoints: filled && pip === hpCount ? pip - 1 : pip,
+                      })
+                    }
+                  >
+                    ★
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="vitals-group">
+            <span className="field-label">Dying</span>
+            <div className="mini-stepper">
+              <button
+                type="button"
+                className="btn-icon btn-icon-xs"
+                aria-label="Decrease Dying"
+                onClick={() => {
+                  const prev = activeCharacter.dying ?? 0;
+                  const next = Math.max(0, prev - 1);
+                  const nextWounded =
+                    prev > 0 && next === 0
+                      ? Math.min(3, (activeCharacter.wounded ?? 0) + 1)
+                      : activeCharacter.wounded ?? 0;
+                  onUpdateCharacter({
+                    ...activeCharacter,
+                    dying: next,
+                    wounded: nextWounded,
+                  });
+                }}
+              >
+                −
+              </button>
+              <span
+                className={`stat-pill-num ${
+                  (activeCharacter.dying ?? 0) > 0 ? "text-danger" : ""
+                }`}
+              >
+                {activeCharacter.dying ?? 0}/4
+              </span>
+              <button
+                type="button"
+                className="btn-icon btn-icon-xs"
+                aria-label="Increase Dying"
                 onClick={() =>
                   onUpdateCharacter({
                     ...activeCharacter,
-                    currentHp: Math.min(
-                      activeCharacter.maxHp,
-                      activeCharacter.currentHp + 1
-                    ),
+                    dying: Math.min(4, (activeCharacter.dying ?? 0) + 1),
+                  })
+                }
+              >
+                +
+              </button>
+            </div>
+          </div>
+
+          <div className="vitals-group">
+            <span className="field-label">Wounded</span>
+            <div className="mini-stepper">
+              <button
+                type="button"
+                className="btn-icon btn-icon-xs"
+                aria-label="Decrease Wounded"
+                onClick={() =>
+                  onUpdateCharacter({
+                    ...activeCharacter,
+                    wounded: Math.max(0, (activeCharacter.wounded ?? 0) - 1),
+                  })
+                }
+              >
+                −
+              </button>
+              <span className="stat-pill-num">{activeCharacter.wounded ?? 0}/3</span>
+              <button
+                type="button"
+                className="btn-icon btn-icon-xs"
+                aria-label="Increase Wounded"
+                onClick={() =>
+                  onUpdateCharacter({
+                    ...activeCharacter,
+                    wounded: Math.min(3, (activeCharacter.wounded ?? 0) + 1),
                   })
                 }
               >

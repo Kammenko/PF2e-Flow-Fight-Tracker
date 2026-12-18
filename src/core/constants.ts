@@ -12,6 +12,7 @@ export const BROADCAST_CHANNELS = {
   CAST_FLASH: `${EXTENSION_ID}/cast-flash`,
   PLAYER_SHEET_ASSIGNED: `${EXTENSION_ID}/player-sheet-assigned`,
   SHEET_SYNC_REQUEST: `${EXTENSION_ID}/sheet-sync-request`,
+  PC_VITALS_PATCH: `${EXTENSION_ID}/pc-vitals-patch`,
 } as const;
 
 export const CONTEXT_MENU_ID = `${EXTENSION_ID}/log-action-on-target`;

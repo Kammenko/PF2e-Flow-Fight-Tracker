@@ -3,6 +3,7 @@ import { BROADCAST_CHANNELS } from "../../core/constants";
 import type {
   CastFlashPayload,
   CombatEvent,
+  PcVitalsPatchPayload,
   PlayerSheetAssignedPayload,
   SaveRequestPayload,
   SaveResolvedPayload,
@@ -19,6 +20,7 @@ const localListeners = {
   castFlash: new Set<Listener<CastFlashPayload>>(),
   playerSheetAssigned: new Set<Listener<PlayerSheetAssignedPayload>>(),
   sheetSyncRequest: new Set<Listener<SheetSyncRequestPayload>>(),
+  pcVitalsPatch: new Set<Listener<PcVitalsPatchPayload>>(),
 };
 
 export async function broadcastSaveRequested(
@@ -102,6 +104,20 @@ export async function broadcastSheetSyncRequest(
     );
   } else {
     localListeners.sheetSyncRequest.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastPcVitalsPatch(
+  payload: PcVitalsPatchPayload
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.PC_VITALS_PATCH,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.pcVitalsPatch.forEach((fn) => fn(payload));
   }
 }
 
@@ -227,6 +243,27 @@ export function subscribeSheetSyncRequest(
 
   return () => {
     localListeners.sheetSyncRequest.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribePcVitalsPatch(
+  handler: Listener<PcVitalsPatchPayload>
+): () => void {
+  localListeners.pcVitalsPatch.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.PC_VITALS_PATCH,
+      (event) => {
+        handler(event.data as PcVitalsPatchPayload);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.pcVitalsPatch.delete(handler);
     unsubObr?.();
   };
 }

@@ -30,6 +30,7 @@ import type {
   SaveTargetOutcome,
   SessionResources,
   StoredSpellMetadata,
+  TargetConcealment,
   TokenRef,
   VisualProfile,
 } from "./core/types";
@@ -42,11 +43,13 @@ import { registerCombatContextMenu } from "./features/obr/contextMenu";
 import { registerMovementTracker } from "./features/obr/movementTracker";
 import {
   broadcastCombatEvent,
+  broadcastPcVitalsPatch,
   broadcastPlayerSheetAssigned,
   broadcastSaveResolved,
   broadcastSheetSyncRequest,
   subscribeCastFlash,
   subscribeCombatEvent,
+  subscribePcVitalsPatch,
   subscribePlayerSheetAssigned,
   subscribeSaveRequested,
   subscribeSaveResolved,
@@ -59,7 +62,10 @@ import {
   renderCastFlash,
   type AoeLivePreviewState,
 } from "./features/aoe/aoeTool";
-import { getEffectiveConditions } from "./features/combat/conditions";
+import {
+  getEffectiveConditions,
+  normalizeConditions,
+} from "./features/combat/conditions";
 import {
   createFreshTurnEconomy,
   spendActionPips,
@@ -432,6 +438,34 @@ export function App() {
       void pushPlayerSheets(req.playerId, req.playerName, assignedSheets);
     });
 
+    const unsubVitals = subscribePcVitalsPatch((patch) => {
+      if (patch.senderPlayerId === obr.playerId) return;
+      setCharacters((prev) => {
+        let changed = false;
+        const next = prev.map((c) => {
+          if (c.characterKey !== patch.characterKey) return c;
+          changed = true;
+          const merged: CharacterSheet = {
+            ...c,
+            ...(patch.currentHp !== undefined ? { currentHp: patch.currentHp } : {}),
+            ...(patch.shield !== undefined ? { shield: patch.shield } : {}),
+            ...(patch.activeConditions !== undefined
+              ? { activeConditions: patch.activeConditions }
+              : {}),
+            ...(patch.persistentDamage !== undefined
+              ? { persistentDamage: patch.persistentDamage }
+              : {}),
+            ...(patch.dying !== undefined ? { dying: patch.dying } : {}),
+            ...(patch.wounded !== undefined ? { wounded: patch.wounded } : {}),
+            ...(patch.heroPoints !== undefined ? { heroPoints: patch.heroPoints } : {}),
+          };
+          void localStore.saveCharacter(merged);
+          return merged;
+        });
+        return changed ? next : prev;
+      });
+    });
+
     if (!isGm) {
       void broadcastSheetSyncRequest({
         playerId: obr.playerId,
@@ -446,6 +480,7 @@ export function App() {
       unsubCastFlash();
       unsubSheetAssigned();
       unsubSyncReq();
+      unsubVitals();
     };
   }, [
     obr.isReady,
@@ -728,12 +763,51 @@ export function App() {
     void localStore.saveCharacter(sheet);
   }, []);
 
-  const handleUpdateCharacter = useCallback((sheet: CharacterSheet) => {
-    setCharacters((prev) =>
-      prev.map((c) => (c.characterKey === sheet.characterKey ? sheet : c))
-    );
-    void localStore.saveCharacter(sheet);
-  }, []);
+  const handleSetTargetConcealment = useCallback(
+    (tokenId: string, level: TargetConcealment | null) => {
+      setFightSessions((prev) =>
+        prev.map((s) => {
+          if (s.id !== activeSessionId) return s;
+          const nextMap = { ...(s.targetConcealment ?? {}) };
+          if (level === null) {
+            delete nextMap[tokenId];
+          } else {
+            nextMap[tokenId] = level;
+          }
+          const updated: FightSession = {
+            ...s,
+            targetConcealment: nextMap,
+            updatedAt: Date.now(),
+          };
+          void localStore.saveFightSession(updated);
+          return updated;
+        })
+      );
+    },
+    [activeSessionId]
+  );
+
+  const handleUpdateCharacter = useCallback(
+    (sheet: CharacterSheet) => {
+      setCharacters((prev) =>
+        prev.map((c) => (c.characterKey === sheet.characterKey ? sheet : c))
+      );
+      void localStore.saveCharacter(sheet);
+      void broadcastPcVitalsPatch({
+        characterKey: sheet.characterKey,
+        senderPlayerId: obr.playerId,
+        currentHp: sheet.currentHp,
+        shield: sheet.shield,
+        activeConditions: normalizeConditions(sheet.activeConditions),
+        persistentDamage: sheet.persistentDamage ?? [],
+        dying: sheet.dying ?? 0,
+        wounded: sheet.wounded ?? 0,
+        heroPoints: sheet.heroPoints ?? 1,
+        updatedAt: Date.now(),
+      });
+    },
+    [obr.playerId]
+  );
 
   const handleDeleteCharacter = useCallback((characterKey: string) => {
     setCharacters((prev) => prev.filter((c) => c.characterKey !== characterKey));
@@ -1077,6 +1151,8 @@ export function App() {
             onUpdateCharacter={handleUpdateCharacter}
             onSaveSpellMetadata={handleSaveSpellMetadata}
             onLogCombatEvent={handleLogCombatEvent}
+            targetConcealment={activeFightSession?.targetConcealment}
+            onSetTargetConcealment={handleSetTargetConcealment}
           />
         )}
 
