@@ -479,3 +479,79 @@ export function buildSpatialSummary(params: {
     summaryText: `${sizeFt}-ft ${shape}${dirPart}${casterPart} from ${originLabel}, covering ${affectedSquaresCount} squares and ${targetsPart}.`,
   };
 }
+
+
+function isFootprintAdjacent(a: TokenFootprint, target: TokenFootprint): boolean {
+  const gapX = Math.max(0, target.minX - a.maxX, a.minX - target.maxX);
+  const gapY = Math.max(0, target.minY - a.maxY, a.minY - target.maxY);
+  return Math.max(gapX, gapY) === 1;
+}
+
+function footprintCenter(fp: TokenFootprint): { x: number; y: number } {
+  return {
+    x: (fp.minX + fp.maxX + 1) / 2,
+    y: (fp.minY + fp.maxY + 1) / 2,
+  };
+}
+
+function segmentCrossesOppositeSides(
+  a: { x: number; y: number },
+  b: { x: number; y: number },
+  target: TokenFootprint
+): boolean {
+  const rx0 = target.minX;
+  const rx1 = target.maxX + 1;
+  const ry0 = target.minY;
+  const ry1 = target.maxY + 1;
+  const dx = b.x - a.x;
+  const dy = b.y - a.y;
+  const eps = 1e-9;
+
+  const hitsVertical = (xEdge: number): boolean => {
+    if (Math.abs(dx) < eps) return false;
+    const t = (xEdge - a.x) / dx;
+    if (t < -eps || t > 1 + eps) return false;
+    const y = a.y + t * dy;
+    return y >= ry0 - eps && y <= ry1 + eps;
+  };
+
+  const hitsHorizontal = (yEdge: number): boolean => {
+    if (Math.abs(dy) < eps) return false;
+    const t = (yEdge - a.y) / dy;
+    if (t < -eps || t > 1 + eps) return false;
+    const x = a.x + t * dx;
+    return x >= rx0 - eps && x <= rx1 + eps;
+  };
+
+  const hitsLeftRight = hitsVertical(rx0) && hitsVertical(rx1);
+  const hitsTopBottom = hitsHorizontal(ry0) && hitsHorizontal(ry1);
+  return hitsLeftRight || hitsTopBottom;
+}
+
+/**
+ * Exact PF2e flanking check (supports 1x1 Medium/Small and 2x2+ Large/Huge tokens):
+ * - Both attacker and at least one ally must be adjacent (5 ft) to the target's space.
+ * - The line between attacker center and ally center must pass through opposite sides
+ *   or opposite corners of the target's footprint.
+ */
+export function isFlanked(
+  attackerFootprint: TokenFootprint,
+  targetFootprint: TokenFootprint,
+  allyFootprints: TokenFootprint[]
+): { flanked: boolean; flankingAllyIndex?: number } {
+  if (!isFootprintAdjacent(attackerFootprint, targetFootprint)) {
+    return { flanked: false };
+  }
+  const attackerCenter = footprintCenter(attackerFootprint);
+
+  for (let i = 0; i < allyFootprints.length; i++) {
+    const ally = allyFootprints[i];
+    if (!isFootprintAdjacent(ally, targetFootprint)) continue;
+    const allyCenter = footprintCenter(ally);
+    if (segmentCrossesOppositeSides(attackerCenter, allyCenter, targetFootprint)) {
+      return { flanked: true, flankingAllyIndex: i };
+    }
+  }
+
+  return { flanked: false };
+}
