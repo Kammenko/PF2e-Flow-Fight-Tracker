@@ -17,6 +17,8 @@ import {
   PawPrint,
   ChevronDown,
   ChevronUp,
+  Coffee,
+  Sunrise,
 } from "lucide-react";
 import type {
   CampaignBackupDocument,
@@ -72,6 +74,8 @@ interface GmPartyPanelProps {
     playerName: string,
     sheets: CharacterSheet[]
   ) => Promise<void>;
+  onPartyTenMinRest?: (refocusAll: boolean) => void;
+  onPartyDailyPrep?: () => void;
 }
 
 interface MergedPlayerRow {
@@ -114,6 +118,8 @@ export function GmPartyPanel({
   onSaveVisualProfile,
   onUpdatePlayerAssignment,
   onPushPlayerSheets,
+  onPartyTenMinRest,
+  onPartyDailyPrep,
 }: GmPartyPanelProps) {
   const [drawer, setDrawer] = useState<"none" | "url" | "paste" | "companion">("none");
   const [urlInput, setUrlInput] = useState("");
@@ -124,6 +130,8 @@ export function GmPartyPanel({
   const [expandedVisualKey, setExpandedVisualKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
+  const [refocusOnPartyRest, setRefocusOnPartyRest] = useState<boolean>(true);
+  const [confirmDailyPrep, setConfirmDailyPrep] = useState<boolean>(false);
 
   // Quick Companion / Pet form state
   const [compName, setCompName] = useState("");
@@ -1165,6 +1173,82 @@ export function GmPartyPanel({
                 </div>
               );
             })}
+          </div>
+        </section>
+      )}
+
+      {/* GM Exploration Rest & Daily Prep Controls */}
+      {characters.length > 0 && (onPartyTenMinRest || onPartyDailyPrep) && (
+        <section className="card">
+          <div className="card-header">
+            <h3 className="card-title">
+              <Coffee size={14} /> Party Rest &amp; Daily Prep
+            </h3>
+            <span className="badge">{characters.length} sheets</span>
+          </div>
+          <div className="stack-xs">
+            <label className="checkbox-row">
+              <input
+                type="checkbox"
+                checked={refocusOnPartyRest}
+                onChange={(e) => setRefocusOnPartyRest(e.target.checked)}
+              />
+              <span>Restore +1 Focus Point on Party 10-Min Rest</span>
+            </label>
+            <div className="two-col">
+              {onPartyTenMinRest && (
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  onClick={() => {
+                    onPartyTenMinRest(refocusOnPartyRest);
+                    setStatusMsg(
+                      `Applied Party 10-Min Rest across ${characters.length} sheets.`
+                    );
+                  }}
+                >
+                  <Coffee size={12} /> Party 10-Min Rest
+                </button>
+              )}
+              {onPartyDailyPrep && !confirmDailyPrep && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-xs"
+                  onClick={() => setConfirmDailyPrep(true)}
+                >
+                  <Sunrise size={12} /> Daily Prep (All)
+                </button>
+              )}
+              {onPartyDailyPrep && confirmDailyPrep && (
+                <button
+                  type="button"
+                  className="btn btn-danger btn-xs"
+                  onClick={() => {
+                    onPartyDailyPrep();
+                    setConfirmDailyPrep(false);
+                    setStatusMsg(
+                      `Daily Prep complete for all ${characters.length} sheets (Full HP, Slots, Focus, Hero Pts = 1).`
+                    );
+                  }}
+                >
+                  Confirm Daily Prep?
+                </button>
+              )}
+            </div>
+            {confirmDailyPrep && (
+              <div className="row-sub">
+                Restores full HP, all spell slots &amp; Focus Points, clears Wounded/Dying,
+                and resets Hero Points to 1.{" "}
+                <button
+                  type="button"
+                  className="aon-link"
+                  style={{ background: "none", border: "none", cursor: "pointer", padding: 0 }}
+                  onClick={() => setConfirmDailyPrep(false)}
+                >
+                  Cancel
+                </button>
+              </div>
+            )}
           </div>
         </section>
       )}

@@ -1521,3 +1521,25 @@ body,
 .hp-quick-row > input {
   width: 86px;
 }
+
+
+/* Milestone 4: 10-Min Rest Modal & Party Rest Styles */
+.rest-section {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+.btn-danger {
+  background: rgba(239, 68, 68, 0.2);
+  border: 1px solid rgba(239, 68, 68, 0.65);
+  color: #fecaca;
+}
+
+.btn-danger:hover {
+  background: rgba(239, 68, 68, 0.32);
+}

@@ -78,6 +78,8 @@ import {
 } from "./features/combat/undoStack";
 import { PathbuilderPanel } from "./features/pathbuilder/PathbuilderPanel";
 import { CombatActionPanel } from "./features/combat/CombatActionPanel";
+import { TenMinRestModal } from "./features/combat/TenMinRestModal";
+import { applyDailyPrep, applyTenMinuteRest } from "./features/combat/restUtils";
 import { GmSaveQueue } from "./features/gm/GmSaveQueue";
 import { GmPartyPanel } from "./features/gm/GmPartyPanel";
 import { StoryboardPanel } from "./features/storyboard/StoryboardPanel";
@@ -114,6 +116,7 @@ export function App() {
   >({});
   const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
   const [undoToast, setUndoToast] = useState<string | null>(null);
+  const [restModalOpen, setRestModalOpen] = useState<boolean>(false);
   const [aoePreview, setAoePreview] = useState<AoeLivePreviewState>({
     squaresCount: 0,
     caughtTargets: [],
@@ -1132,6 +1135,90 @@ export function App() {
     [characters]
   );
 
+  const handleApplyTenMinRest = useCallback(
+    (nextSheet: CharacterSheet, nextResources: SessionResources, summary: string) => {
+      handleUpdateCharacter(nextSheet);
+      handleUpdateResources(nextResources);
+      setTurnEconomyByChar((prev) => ({
+        ...prev,
+        [nextSheet.characterKey]: createFreshTurnEconomy(),
+      }));
+      setUndoToast(summary);
+    },
+    [handleUpdateCharacter, handleUpdateResources]
+  );
+
+  const handlePartyTenMinRest = useCallback(
+    (refocusAll: boolean) => {
+      const updatedSheets: CharacterSheet[] = [];
+      const nextResMap: Record<string, SessionResources> = { ...resourcesMap };
+      for (const sheet of latestRef.current.characters) {
+        const res = nextResMap[sheet.characterKey] ?? {
+          characterKey: sheet.characterKey,
+          expendedSlots: {},
+          expendedFocusPoints: 0,
+        };
+        const out = applyTenMinuteRest({
+          sheet,
+          resources: res,
+          refocus: refocusAll,
+          clearCombatState: true,
+        });
+        updatedSheets.push(out.sheet);
+        nextResMap[sheet.characterKey] = out.resources;
+        void localStore.saveCharacter(out.sheet);
+        void localStore.saveResources(out.resources);
+      }
+      setCharacters(updatedSheets);
+      setResourcesMap(nextResMap);
+      setTurnEconomyByChar({});
+
+      // Push updated sheets to every assigned connected player
+      for (const assign of latestRef.current.assignments) {
+        const sheetsForPlayer = assign.characterKeys
+          .map((k) => updatedSheets.find((s) => s.characterKey === k))
+          .filter((s): s is CharacterSheet => Boolean(s));
+        if (sheetsForPlayer.length > 0) {
+          void pushPlayerSheets(assign.playerId, assign.playerName, sheetsForPlayer);
+        }
+      }
+      setUndoToast(`Party 10-Min Rest applied to ${updatedSheets.length} sheets.`);
+    },
+    [resourcesMap, pushPlayerSheets]
+  );
+
+  const handlePartyDailyPrep = useCallback(() => {
+    const updatedSheets: CharacterSheet[] = [];
+    const nextResMap: Record<string, SessionResources> = { ...resourcesMap };
+    for (const sheet of latestRef.current.characters) {
+      const res = nextResMap[sheet.characterKey] ?? {
+        characterKey: sheet.characterKey,
+        expendedSlots: {},
+        expendedFocusPoints: 0,
+      };
+      const out = applyDailyPrep(sheet, res);
+      updatedSheets.push(out.sheet);
+      nextResMap[sheet.characterKey] = out.resources;
+      void localStore.saveCharacter(out.sheet);
+      void localStore.saveResources(out.resources);
+    }
+    setCharacters(updatedSheets);
+    setResourcesMap(nextResMap);
+    setTurnEconomyByChar({});
+
+    for (const assign of latestRef.current.assignments) {
+      const sheetsForPlayer = assign.characterKeys
+        .map((k) => updatedSheets.find((s) => s.characterKey === k))
+        .filter((s): s is CharacterSheet => Boolean(s));
+      if (sheetsForPlayer.length > 0) {
+        void pushPlayerSheets(assign.playerId, assign.playerName, sheetsForPlayer);
+      }
+    }
+    setUndoToast(
+      `Daily Prep complete for ${updatedSheets.length} sheets (Full HP, Slots, Focus, Hero Pts = 1).`
+    );
+  }, [resourcesMap, pushPlayerSheets]);
+
   const activeSessionBeatsCount = activeFightSession?.events.length ?? 0;
 
   return (
@@ -1300,6 +1387,7 @@ export function App() {
             canUndo={undoStack.length > 0}
             undoLabel={undoStack[undoStack.length - 1]?.label}
             onUndo={handleUndo}
+            onOpenRestModal={() => setRestModalOpen(true)}
           />
         )}
 
@@ -1328,6 +1416,8 @@ export function App() {
             onSaveVisualProfile={handleSaveVisualProfile}
             onUpdatePlayerAssignment={handleUpdatePlayerAssignment}
             onPushPlayerSheets={pushPlayerSheets}
+            onPartyTenMinRest={handlePartyTenMinRest}
+            onPartyDailyPrep={handlePartyDailyPrep}
           />
         )}
 
@@ -1343,6 +1433,7 @@ export function App() {
             onSaveVisualProfile={handleSaveVisualProfile}
             onUpdateResources={handleUpdateResources}
             onQuickTargetSpell={handleQuickTargetSpell}
+            onOpenRestModal={() => setRestModalOpen(true)}
           />
         )}
 
@@ -1369,6 +1460,15 @@ export function App() {
           />
         )}
       </main>
+
+      {restModalOpen && activeCharacter && (
+        <TenMinRestModal
+          character={activeCharacter}
+          resources={activeResources}
+          onApply={handleApplyTenMinRest}
+          onClose={() => setRestModalOpen(false)}
+        />
+      )}
 
       {feedbackOpen && (
         <FeedbackDrawer

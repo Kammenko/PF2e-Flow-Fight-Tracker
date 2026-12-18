@@ -12,6 +12,7 @@ import {
   User,
   Wand2,
   Swords,
+  Coffee,
 } from "lucide-react";
 import type {
   CharacterSheet,
@@ -42,6 +43,7 @@ interface PathbuilderPanelProps {
   onSaveVisualProfile: (profile: VisualProfile) => void;
   onUpdateResources: (resources: SessionResources) => void;
   onQuickTargetSpell: (spellName: string, rank: number, spellDc: number) => void;
+  onOpenRestModal?: () => void;
 }
 
 const KIND_LABELS: Record<SheetKind, string> = {
@@ -77,6 +79,7 @@ export function PathbuilderPanel({
   onSaveVisualProfile,
   onUpdateResources,
   onQuickTargetSpell,
+  onOpenRestModal,
 }: PathbuilderPanelProps) {
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [refreshError, setRefreshError] = useState<string | null>(null);
@@ -233,9 +236,21 @@ export function PathbuilderPanel({
             {kind === "character" ? <User size={15} /> : <PawPrint size={15} />}
             <span>{activeCharacter.name}</span>
           </h2>
-          <span className="badge">
-            {KIND_LABELS[kind]} · {activeCharacter.className}
-          </span>
+          <div className="btn-row">
+            {onOpenRestModal && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={onOpenRestModal}
+                title="10-Minute Rest: Refocus, clear combat conditions, Treat Wounds, Repair Shield"
+              >
+                <Coffee size={11} /> 10-Min Rest
+              </button>
+            )}
+            <span className="badge">
+              {KIND_LABELS[kind]} · {activeCharacter.className}
+            </span>
+          </div>
         </div>
 
         <div className="stat-grid">

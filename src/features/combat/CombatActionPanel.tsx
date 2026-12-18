@@ -20,6 +20,7 @@ import {
   Skull,
   Undo2,
   ShieldOff,
+  Coffee,
 } from "lucide-react";
 import { DEGREE_META } from "../../core/constants";
 import type {
@@ -125,6 +126,7 @@ interface CombatActionPanelProps {
   canUndo?: boolean;
   undoLabel?: string;
   onUndo?: () => void;
+  onOpenRestModal?: () => void;
 }
 
 function tokenToFootprint(token: TokenRef): TokenFootprint {
@@ -179,6 +181,7 @@ export function CombatActionPanel({
   canUndo = false,
   undoLabel,
   onUndo,
+  onOpenRestModal,
 }: CombatActionPanelProps) {
   const [mode, setMode] = useState<ActionMode>("weapon");
 
@@ -967,6 +970,16 @@ export function CombatActionPanel({
                 );
               })}
             </div>
+          )}
+          {!isGm && activeCharacter && onOpenRestModal && (
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={onOpenRestModal}
+              title="10-Minute Rest checklist"
+            >
+              <Coffee size={11} /> Rest
+            </button>
           )}
           {canUndo && onUndo && (
             <button
