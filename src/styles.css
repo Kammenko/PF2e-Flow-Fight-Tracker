@@ -1214,6 +1214,7 @@ body,
   color: var(--text-muted);
   background: var(--surface);
   border: 1px solid transparent;
+  cursor: pointer;
 }
 
 .map-tier-active {

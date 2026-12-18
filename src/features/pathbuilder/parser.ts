@@ -1,4 +1,5 @@
 import type {
+  CharacterCombatFeats,
   CharacterSheet,
   FocusSpellGroup,
   SheetKind,
@@ -42,6 +43,8 @@ interface RawPathbuilderBuild {
     display?: string;
     worn?: boolean;
   }>;
+  feats?: Array<Array<string | number | boolean | null>>;
+  specials?: string[];
   equipmentContainers?: Record<
     string,
     {
@@ -232,6 +235,53 @@ function detectShieldFromBuild(build: RawPathbuilderBuild): ShieldState | undefi
     return buildShieldFromName("Steel Shield");
   }
   return undefined;
+}
+
+function extractCombatFeats(
+  build: RawPathbuilderBuild,
+  className: string
+): CharacterCombatFeats {
+  const featSet = new Set<string>();
+  const assuranceSkills: string[] = [];
+
+  if (Array.isArray(build.feats)) {
+    for (const tuple of build.feats) {
+      if (!Array.isArray(tuple) || typeof tuple[0] !== "string") continue;
+      const featName = tuple[0].trim();
+      if (!featName) continue;
+      featSet.add(featName);
+      if (
+        featName.toLowerCase() === "assurance" &&
+        typeof tuple[1] === "string" &&
+        tuple[1].trim()
+      ) {
+        assuranceSkills.push(tuple[1].trim());
+      }
+    }
+  }
+
+  if (Array.isArray(build.specials)) {
+    for (const spec of build.specials) {
+      if (typeof spec === "string" && spec.trim()) {
+        featSet.add(spec.trim());
+      }
+    }
+  }
+
+  const featNames = Array.from(featSet);
+  const lowerList = featNames.map((n) => n.toLowerCase());
+  const isRanger = className.toLowerCase().includes("ranger");
+
+  return {
+    hasFlurryEdge:
+      (isRanger && lowerList.some((n) => n === "flurry" || n === "flurry edge")) ||
+      lowerList.some((n) => n === "hunter's edge: flurry"),
+    hasExactingStrike: lowerList.includes("exacting strike"),
+    hasDoubleSlice: lowerList.includes("double slice"),
+    hasFlurryOfBlows: lowerList.includes("flurry of blows"),
+    assuranceSkills: assuranceSkills.length > 0 ? assuranceSkills : undefined,
+    featNames,
+  };
 }
 
 function normalizeSpellGroups(
@@ -426,6 +476,8 @@ export function parsePathbuilderJson(
     }
   }
 
+  const combatFeats = extractCombatFeats(build, className);
+
   const nextCurrentHp = existing
     ? existing.currentHp === existing.maxHp
       ? maxHp
@@ -449,6 +501,7 @@ export function parsePathbuilderJson(
     weapons,
     spellCasters,
     focusSpellGroups,
+    combatFeats,
     activeConditions: existing?.activeConditions,
     linkedTokenId: existing?.linkedTokenId,
     sourceUrl: sourceUrl ?? existing?.sourceUrl,

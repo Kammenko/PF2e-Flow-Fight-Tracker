@@ -30,7 +30,32 @@ export interface SpellDictEntry {
   damageType?: string;
   traits?: string[];
   description?: string;
+  aonUrl?: string;
   isCustom?: boolean;
+}
+
+export interface CombatActionSpec {
+  actionKey: string;
+  name: string;
+  kind: "feat_attack" | "tactical_action" | "reaction" | "class_feature";
+  actions: string;
+  traits: string[];
+  hasAttackTrait: boolean;
+  skipMapOnMiss: boolean;
+  ignoresMap: boolean;
+  mapIncrement: number;
+  conditionsByDegree?: Partial<Record<DegreeOfSuccess, string[]>>;
+  description?: string;
+  aonUrl?: string;
+}
+
+export interface CharacterCombatFeats {
+  hasFlurryEdge?: boolean;
+  hasExactingStrike?: boolean;
+  hasDoubleSlice?: boolean;
+  hasFlurryOfBlows?: boolean;
+  assuranceSkills?: string[];
+  featNames: string[];
 }
 
 export interface StoredSpellMetadata extends SpellDictEntry {
@@ -118,6 +143,7 @@ export interface CharacterSheet {
   weapons: WeaponEntry[];
   spellCasters: SpellCasterEntry[];
   focusSpellGroups?: FocusSpellGroup[];
+  combatFeats?: CharacterCombatFeats;
   activeConditions?: string[];
   linkedTokenId?: string;
   sourceUrl?: string;

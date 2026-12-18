@@ -63,16 +63,19 @@ import {
 import {
   ATTACK_TRAIT_TACTICAL_IDS,
   computeMapTiers,
+  computeNextAttacksThisTurn,
   computeShieldBlock,
   createFreshTurnEconomy,
   formatSignedBonus,
   getActiveMapTierIndex,
+  getMapStepLabel,
   isShieldBroken,
   parseSpellActionCost,
   spendActionPips,
   toggleActionPip,
   type TurnEconomyState,
 } from "./turnEconomy";
+import { getCharacterFeatActions } from "../../core/aonCatalogSync";
 
 type ActionMode = "weapon" | "spell_attack" | "aoe";
 
@@ -146,6 +149,7 @@ export function CombatActionPanel({
   const [notes, setNotes] = useState<string>("");
   const [lastLoggedBanner, setLastLoggedBanner] = useState<string | null>(null);
   const [selectedTacticalId, setSelectedTacticalId] = useState<string | null>(null);
+  const [selectedFeatKey, setSelectedFeatKey] = useState<string | null>(null);
   const [isReaction, setIsReaction] = useState<boolean>(false);
   const [reactionPreset, setReactionPreset] = useState<ReactionPreset>("Reactive Strike");
   const [gearDrawerOpen, setGearDrawerOpen] = useState<boolean>(false);
@@ -170,6 +174,11 @@ export function CombatActionPanel({
 
   const selectedTactical = selectedTacticalId
     ? TACTICAL_ACTIONS.find((a) => a.id === selectedTacticalId) ?? null
+    : null;
+
+  const characterFeatActions = getCharacterFeatActions(activeCharacter);
+  const selectedFeatAction = selectedFeatKey
+    ? characterFeatActions.find((a) => a.actionKey === selectedFeatKey) ?? null
     : null;
 
   const allCharacterSpells = activeCharacter
@@ -495,9 +504,27 @@ export function CombatActionPanel({
     let conditions: string[] | undefined;
     let combinedNotes = notes.trim();
     let updatedSheet = activeCharacter;
+    const effectiveIsReaction =
+      isReaction || selectedFeatAction?.actions === "reaction";
 
-    // Tactical / Skill Action overrides
-    if (selectedTactical) {
+    // Auto-detected PF2e Feat / Class Feature Attack overrides (e.g. Exacting Strike, Vicious Swing, Flurry of Blows)
+    if (selectedFeatAction) {
+      kind = "weapon_strike";
+      actionName = weapon?.display
+        ? `${selectedFeatAction.name} (${weapon.display})`
+        : selectedFeatAction.name;
+      const featConds = selectedFeatAction.conditionsByDegree?.[degree];
+      if (featConds && featConds.length > 0) {
+        conditions = [...featConds];
+      }
+      if (
+        selectedFeatAction.skipMapOnMiss &&
+        (degree === "fail" || degree === "crit_fail")
+      ) {
+        const missNote = "Missed — MAP unchanged (Exacting)";
+        combinedNotes = combinedNotes ? `${combinedNotes} · ${missNote}` : missNote;
+      }
+    } else if (selectedTactical) {
       kind = "tactical_action";
       actionName = selectedTactical.label;
       const autoConds = selectedTactical.targetConditionsByDegree[degree];
@@ -550,14 +577,14 @@ export function CombatActionPanel({
       damageType: validDamage !== undefined ? resolvedDamageType : undefined,
       conditions,
       notes: combinedNotes || undefined,
-      isReaction: isReaction || undefined,
-      triggeredByEventId: isReaction ? latestEventId : undefined,
+      isReaction: effectiveIsReaction || undefined,
+      triggeredByEventId: effectiveIsReaction ? latestEventId : undefined,
       movementContext,
       actorConditions: actorConditions.length > 0 ? actorConditions : undefined,
       isHighlight:
         degree === "crit_success" ||
         degree === "crit_fail" ||
-        isReaction ||
+        effectiveIsReaction ||
         (validDamage !== undefined && validDamage >= 20),
     };
 
@@ -566,38 +593,57 @@ export function CombatActionPanel({
       onConsumePendingMovement();
     }
 
-    // Spend action/reaction pips & increment MAP (Reactions never suffer/contribute to MAP)
-    const actionCost = selectedTactical
+    // Spend action/reaction pips & compute next MAP (honoring Reactions, Exacting Strike, Vicious Swing, etc.)
+    const actionCost = selectedFeatAction
+      ? selectedFeatAction.actions === "reaction"
+        ? 0
+        : parseSpellActionCost(selectedFeatAction.actions)
+      : selectedTactical
       ? 1
       : mode === "weapon"
       ? 1
       : parseSpellActionCost(spellAttackMeta?.actions);
 
-    const incrementsMap =
-      !isReaction &&
-      (kind === "weapon_strike" ||
+    const hasAttackTrait = selectedFeatAction
+      ? selectedFeatAction.hasAttackTrait
+      : kind === "weapon_strike" ||
         kind === "spell_attack" ||
-        (selectedTactical !== null && ATTACK_TRAIT_TACTICAL_IDS.has(selectedTactical.id)));
+        (selectedTactical !== null && ATTACK_TRAIT_TACTICAL_IDS.has(selectedTactical.id));
+
+    const skipMapOnMiss = Boolean(selectedFeatAction?.skipMapOnMiss);
+    const mapIncrement = selectedFeatAction ? selectedFeatAction.mapIncrement : 1;
 
     onUpdateTurnEconomy((prev) => ({
-      actionsUsed: isReaction
+      actionsUsed: effectiveIsReaction
         ? prev.actionsUsed
         : spendActionPips(prev.actionsUsed, actionCost),
-      reactionUsed: isReaction ? true : prev.reactionUsed,
-      attacksThisTurn: incrementsMap ? prev.attacksThisTurn + 1 : prev.attacksThisTurn,
+      reactionUsed: effectiveIsReaction ? true : prev.reactionUsed,
+      attacksThisTurn: computeNextAttacksThisTurn({
+        currentAttacks: prev.attacksThisTurn,
+        degree,
+        isReaction: effectiveIsReaction,
+        hasAttackTrait,
+        skipMapOnMiss,
+        mapIncrement,
+      }),
     }));
 
     const condBanner = conditions ? ` [${conditions.join(", ")}]` : "";
-    const reactPrefix = isReaction ? "⚡ " : "";
+    const reactPrefix = effectiveIsReaction ? "⚡ " : "";
+    const mapKeptNote =
+      skipMapOnMiss && (degree === "fail" || degree === "crit_fail")
+        ? " · MAP kept!"
+        : "";
     setLastLoggedBanner(
       `${reactPrefix}${actorName}: ${actionName} → ${event.targetName} (${DEGREE_META[degree].label}${
         validDamage !== undefined ? `, ${validDamage} ${resolvedDamageType}` : ""
-      }${condBanner})`
+      }${condBanner}${mapKeptNote})`
     );
     setDamageInput("");
     setNotes("");
     setIsReaction(false);
     setSelectedTacticalId(null);
+    setSelectedFeatKey(null);
   };
 
   const handleArmAoeTool = async () => {
@@ -938,6 +984,81 @@ export function CombatActionPanel({
             </div>
           )}
 
+          {/* Auto-Detected Character Feat Attacks (from Pathbuilder + Supabase AoN DB) */}
+          {mode === "weapon" && characterFeatActions.length > 0 && (
+            <div className="stack-xs">
+              <div className="card-header">
+                <span className="field-label">Character Feat Attacks (Auto-Detected)</span>
+                {selectedFeatAction && (
+                  <button
+                    type="button"
+                    className="aon-link"
+                    style={{ background: "none", border: "none", cursor: "pointer", padding: 0 }}
+                    onClick={() => setSelectedFeatKey(null)}
+                  >
+                    Clear ({selectedFeatAction.name})
+                  </button>
+                )}
+              </div>
+              <div className="tactical-bar">
+                {characterFeatActions.map((feat) => {
+                  const isSelected = selectedFeatKey === feat.actionKey;
+                  const costBadge =
+                    feat.actions === "reaction" ? "↺" : `${feat.actions}◆`;
+                  return (
+                    <button
+                      key={feat.actionKey}
+                      type="button"
+                      className={`tactical-chip ${isSelected ? "tactical-chip-active" : ""}`}
+                      aria-pressed={isSelected}
+                      title={feat.description}
+                      onClick={() => {
+                        setSelectedTacticalId(null);
+                        setSelectedFeatKey((prev) =>
+                          prev === feat.actionKey ? null : feat.actionKey
+                        );
+                        if (feat.actions === "reaction") {
+                          setIsReaction(true);
+                        }
+                      }}
+                    >
+                      {feat.name} ({costBadge})
+                    </button>
+                  );
+                })}
+              </div>
+              {selectedFeatAction && (
+                <div className="spell-spec-box">
+                  <div className="card-header">
+                    <span className="row-title">
+                      {selectedFeatAction.name}
+                      {selectedFeatAction.skipMapOnMiss
+                        ? " · Miss keeps MAP"
+                        : selectedFeatAction.ignoresMap
+                        ? " · No MAP"
+                        : selectedFeatAction.mapIncrement > 1
+                        ? ` · +${selectedFeatAction.mapIncrement} MAP`
+                        : ""}
+                    </span>
+                    {selectedFeatAction.aonUrl && (
+                      <a
+                        className="aon-link"
+                        href={selectedFeatAction.aonUrl}
+                        target="_blank"
+                        rel="noreferrer"
+                      >
+                        AoN <ExternalLink size={10} />
+                      </a>
+                    )}
+                  </div>
+                  {selectedFeatAction.description && (
+                    <div className="row-sub">{selectedFeatAction.description}</div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* Iconic PF2e Tactical & Skill Actions Bar */}
           <div className="stack-xs">
             <div className="card-header">
@@ -1092,11 +1213,20 @@ export function CombatActionPanel({
                           );
                           if (!selectedWeapon) return null;
                           const agile = Boolean(selectedWeapon.isAgile);
+                          const mapOptions = {
+                            hasFlurryEdge: Boolean(
+                              activeCharacter?.combatFeats?.hasFlurryEdge
+                            ),
+                            level: activeCharacter?.level,
+                          };
                           const tiers = computeMapTiers(
                             selectedWeapon.attackBonus,
-                            agile
+                            agile,
+                            mapOptions
                           );
-                          const activeTier = isReaction
+                          const noMapNow =
+                            isReaction || Boolean(selectedFeatAction?.ignoresMap);
+                          const activeTier = noMapNow
                             ? 0
                             : getActiveMapTierIndex(turnEconomy.attacksThisTurn);
                           const labels = ["1st", "2nd", "3rd"];
@@ -1105,22 +1235,30 @@ export function CombatActionPanel({
                             <div className="map-bar" aria-label="Multiple Attack Penalty">
                               <div className="map-tiers">
                                 {tiers.map((bonus, idx) => (
-                                  <span
+                                  <button
                                     key={labels[idx]}
+                                    type="button"
                                     className={`map-tier ${
                                       idx === activeTier ? "map-tier-active" : ""
                                     }`}
+                                    title={`Click to set current MAP to ${labels[idx]} attack`}
+                                    onClick={() =>
+                                      onUpdateTurnEconomy((prev) => ({
+                                        ...prev,
+                                        attacksThisTurn: idx,
+                                      }))
+                                    }
                                   >
                                     {labels[idx]} {formatSignedBonus(bonus)}
-                                  </span>
+                                  </button>
                                 ))}
                               </div>
                               <span className="pill">
-                                {isReaction
+                                {noMapNow
                                   ? "No MAP (↺)"
-                                  : agile
-                                  ? "Agile (−4/−8)"
-                                  : "MAP (−5/−10)"}
+                                  : selectedFeatAction?.skipMapOnMiss
+                                  ? "Exacting"
+                                  : getMapStepLabel(agile, mapOptions)}
                               </span>
                             </div>
                           );
@@ -1305,7 +1443,7 @@ export function CombatActionPanel({
                   </span>
                   <a
                     className="aon-link"
-                    href={getAonSpellSearchUrl(aoeSpellName)}
+                    href={spellDictMatch.aonUrl ?? getAonSpellSearchUrl(aoeSpellName)}
                     target="_blank"
                     rel="noreferrer"
                     title="Open official Archives of Nethys rules"

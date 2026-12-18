@@ -16,7 +16,7 @@ https://kammenko.github.io/PF2e-Flow-Fight-Tracker/manifest.json
 - **Zero OBR Room Metadata:** Character sheets, visual profiles, custom spell metadata, GM player assignments, pending saves, and named fight sessions live locally in **IndexedDB** (`pf2e-flow-fight-tracker`, `DB_VERSION = 4`, with automatic `localStorage` fallback).
 - **Real-Time Broadcast Sync:** All Player ↔ GM handoffs (`SAVE_REQUESTED`, `SAVE_RESOLVED`, `COMBAT_EVENT`, `CAST_FLASH`, `PLAYER_SHEET_ASSIGNED`, `SHEET_SYNC_REQUEST`) travel over `OBR.broadcast`.
 - **GM-Managed Roster, Scoped Player View:** The GM connects players to their sheets, companions, and map tokens centrally; players only see their own assigned character(s) and pets/companions.
-- **Optional Cloud Backing (Supabase):** Supports optional GM campaign Cloud Sync (`save_campaign` / `get_campaign` RPCs) and anonymous in-app feedback submission (`submit-feedback` Edge Function → GitHub Issues) with zero secrets exposed in the browser.
+- **Optional Cloud Backing (Supabase):** Supports optional GM campaign Cloud Sync (`save_campaign` / `get_campaign` RPCs), shared AoN PF2e Spell & Combat Action catalog sync (`pf2e_spells`, `pf2e_combat_actions`), and anonymous in-app feedback submission (`submit-feedback` Edge Function → GitHub Issues) with zero secrets exposed in the browser.
 
 ---
 
@@ -44,16 +44,17 @@ https://kammenko.github.io/PF2e-Flow-Fight-Tracker/manifest.json
 - **Live Session Resource Tracking:** Track HP, expended spell slots per rank, and Focus Points with **Spend**, **Refocus**, and **Daily Prep** reset.
 - **Persistent `VisualProfile` Sidecar:** Store `appearance`, `gear`, and `spellVfxStyle` per character/companion; survives all re-imports and URL refreshes.
 
-### 4. Local PF2e Spell Metadata DB
-- Built-in catalog of **35+ PF2e spells & focus spells** (`Fireball`, `Breathe Fire`, `Cone of Cold`, `Lightning Bolt`, `Qi Blast`, `Ki Strike`, `Qi Rush`, `Untwisting Iron Buffer`, `Heal`, `Harm`, `Bless`, `Bane`, `Fear`, `Electric Arc`, `Howling Blizzard`, `Inner Radiance Torrent`, and more) with:
+### 4. Local & Supabase AoN PF2e Spell & Action Catalog
+- Built-in catalog of **35+ PF2e spells & focus spells** (`Fireball`, `Breathe Fire`, `Cone of Cold`, `Lightning Bolt`, `Qi Blast`, `Ki Strike`, `Qi Rush`, `Untwisting Iron Buffer`, `Heal`, `Harm`, `Bless`, `Bane`, `Fear`, `Electric Arc`, `Howling Blizzard`, `Inner Radiance Torrent`, and more) plus **18 MAP-aware PF2e combat feat actions** (`Exacting Strike`, `Double Slice`, `Flurry of Blows`, `Vicious Swing`, `Twin Takedown`, `Hunted Shot`, `Snagging Strike`, `Certain Strike`, `Intimidating Strike`, `Slam Down`, `Sudden Charge`, etc.) with:
   - Default AoE shape & size, save type, basic save flag, heightened dice scaling, concise rules summary, and direct **Archives of Nethys (`AoN ↗`)** lookup link.
   - **Variable-Action Variant Pills:** e.g., **Qi Blast** (`1A · 15-ft Cone`, `2A · 30-ft Cone`, `3A · 60-ft Cone`) and **Heal / Harm** (`1A Touch`, `2A 30ft`, `3A 30-ft Emanation`).
-- **Custom IndexedDB Spell Store (`spell_metadata`):** Any unmapped or modified spell can be saved locally with **Save to Spell DB** so its specs auto-populate in future sessions.
+- **Live Supabase AoN Catalog Sync (`src/core/aonCatalogSync.ts`):** On app load, fetches `public.pf2e_spells` and `public.pf2e_combat_actions` from Supabase so adding new AoN spells or feat attacks in the database updates every connected table without redeploying (with full built-in offline fallback).
+- **Custom IndexedDB Spell Store (`spell_metadata`):** Any unmapped or modified spell can be saved locally with **Save to Spell DB** so its specs auto-populate in future sessions (taking highest priority over remote and built-in entries).
 
 ### 5. Physical-Dice Combat Loop, Reactions, Tactical Actions & Auto-Movement (`Combat` Tab & OBR Context Menu)
 - Registers a `CHARACTER`-layer token context menu item: **"Log Attack / Spell on Target"**—clicking a token opens the popover with that target pre-selected.
 - **3-Action Pip Bar (`◆ ◆ ◆`), Reaction (`↺`) & End Turn:** Clickable action/reaction pips at the top of `Combat` auto-spend on Strikes/Tactical Actions (1 pip), Spells (default 2, or 1/2/3 from variable-action variants like `Qi Blast 1A/2A/3A` or `Heal 1A/2A/3A`), and Reactions (`↺`); **End Turn** resets all pips, `↺`, and the turn's MAP counter.
-- **Live MAP (Multiple Attack Penalty):** Auto-detects `isAgile` from weapon traits or PF2e agile weapon names and displays highlighted `1st / 2nd / 3rd` bonuses (`-5 / -10` standard, `-4 / -8` Agile), advancing on Weapon Strikes, Spell Attacks, and Attack-trait Tactical Actions (`Trip`, `Grapple`, `Shove`) while skipping Reactions.
+- **Live MAP (Multiple Attack Penalty) & Auto-Detected Feat Attacks:** Auto-detects `isAgile` on weapons and parses Pathbuilder `build.feats[]` / `build.specials[]` to detect Ranger **Flurry** Edge (`-3/-6` or `-2/-4`, and `-2/-4` / `-1/-2` at level 17+) plus character-owned MAP-modifying feat attacks (`Exacting Strike` which skips MAP on miss, `Flurry of Blows`, `Double Slice`, `Vicious Swing` +2 MAP, `Twin Takedown`, `Hunted Shot`, etc.). Displays clickable `1st / 2nd / 3rd` MAP pills for 1-tap manual override, and advances MAP automatically on Weapon Strikes, Spell Attacks, and Attack-trait Tactical Actions while skipping Reactions.
 - **Shield HP & Shield Block Calculator:** Auto-populates shields from Pathbuilder (`Steel Shield`, `Wooden Shield`, `Buckler`, `Sturdy Shield`, etc.) with manual editing on `Sheet`, shows a compact **Shield Status Strip** (`HP / Hardness / BT / BROKEN`) in `Combat`, and calculates/applies `Shield Block` (`prevented`, `overflow` deducted from both Character HP and Shield HP, spends `↺`, and logs a Flow reaction beat).
 - **Ready Weapon Dropdown + Inline Draw/Stow:** Attack dropdown lists only non-stowed weapons; a compact **Draw / Stow** strip right above it lets players draw or stow weapons mid-combat in 1 tap.
 - **Automatic Movement & Staging Capture (`movementTracker.ts`):** Watches visible `CHARACTER` image token drags (`!item.attachedTo`, debounced 600ms), measures exact PF2e 5-10-5 distance, detects 5-ft melee adjacency (e.g. `"Moved 25 ft into melee with Undead"`), shows a dismissible pill with standalone **Stride** logging, and automatically attaches `movementContext` to the next Strike/Spell/Tactical Action.
@@ -106,6 +107,7 @@ src/
   styles.css                             # Dark theme tailored for 420x640 OBR popover
   vite-env.d.ts                          # Vite client & VITE_SUPABASE_* env typings
   core/
+    aonCatalogSync.ts                    # Supabase AoN spell/action catalog sync + offline PF2e feat action fallback
     cloudSync.ts                         # Optional Supabase client & save_campaign/get_campaign RPC wrappers
     constants.ts                         # Extension ID, broadcast channels, DB version, URLs & degree metadata
     storage.ts                           # IndexedDB (v4) + localStorage fallback & campaign backup/restore
@@ -153,6 +155,8 @@ src/
 3. In Supabase (**Edge Functions → Secrets**), add `GITHUB_TOKEN` (fine-grained PAT with `Issues: Read & Write` on this repo) so anonymous feedback submissions also auto-create GitHub Issues.
 
 ### Supabase Backend Objects
+- `public.pf2e_spells` (RLS enabled, public read for `anon`/`authenticated`; synced on startup for AoN spells, AoE shapes, variants & links)
+- `public.pf2e_combat_actions` (RLS enabled, public read for `anon`/`authenticated`; synced on startup for AoN feat/combat actions & MAP rules)
 - `public.feedback_submissions` (RLS enabled, `anon`/`authenticated` revoked; written only by `submit-feedback` Edge Function via `service_role`)
 - `private.campaigns` (RLS enabled, private schema) + `public.save_campaign(p_code, p_payload)` and `public.get_campaign(p_code)` RPCs
 

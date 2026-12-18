@@ -37,6 +37,7 @@ import {
   hydrateCustomSpellDict,
   upsertCustomSpellInCache,
 } from "./features/pathbuilder/spellDict";
+import { syncAonCatalogFromSupabase } from "./core/aonCatalogSync";
 import { registerCombatContextMenu } from "./features/obr/contextMenu";
 import { registerMovementTracker } from "./features/obr/movementTracker";
 import {
@@ -218,6 +219,13 @@ export function App() {
       setAssignments(loadedAssignments);
       suppressNextAutoSyncRef.current = true;
       setHasHydrated(true);
+
+      // Pull live AoN spells & feat actions from Supabase (non-blocking)
+      void syncAonCatalogFromSupabase().then(({ spellsLoaded, actionsLoaded }) => {
+        if (mounted && (spellsLoaded > 0 || actionsLoaded > 0)) {
+          setSpellDbVersion((v) => v + 1);
+        }
+      });
     }
     void hydrate();
     return () => {

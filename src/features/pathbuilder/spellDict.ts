@@ -588,13 +588,23 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
   },
 };
 
-// Runtime cache of user-saved IndexedDB spell overrides/additions
+// Runtime caches: user IndexedDB custom spells (highest priority) + remote Supabase AoN catalog
 const customSpellCache = new Map<string, SpellDictEntry>();
+const remoteAonSpellCache = new Map<string, SpellDictEntry>();
 
 export function hydrateCustomSpellDict(entries: StoredSpellMetadata[]): void {
   customSpellCache.clear();
   for (const entry of entries) {
     customSpellCache.set(entry.spellKey, { ...entry, isCustom: true });
+  }
+}
+
+export function hydrateRemoteAonSpells(
+  entries: Array<{ spellKey: string; entry: SpellDictEntry }>
+): void {
+  remoteAonSpellCache.clear();
+  for (const { spellKey, entry } of entries) {
+    remoteAonSpellCache.set(spellKey, entry);
   }
 }
 
@@ -613,12 +623,20 @@ export function normalizeSpellKey(spellName: string): string {
 export function lookupSpellMetadata(spellName: string): SpellDictEntry | null {
   const key = normalizeSpellKey(spellName);
   if (!key) return null;
-  return customSpellCache.get(key) ?? PF2E_SPELL_DICT[key] ?? null;
+  return (
+    customSpellCache.get(key) ??
+    remoteAonSpellCache.get(key) ??
+    PF2E_SPELL_DICT[key] ??
+    null
+  );
 }
 
 export function getAllKnownSpellNames(): string[] {
   const names = new Set<string>();
   for (const [key, entry] of Object.entries(PF2E_SPELL_DICT)) {
+    names.add(entry.name ?? key);
+  }
+  for (const [key, entry] of remoteAonSpellCache.entries()) {
     names.add(entry.name ?? key);
   }
   for (const [key, entry] of customSpellCache.entries()) {

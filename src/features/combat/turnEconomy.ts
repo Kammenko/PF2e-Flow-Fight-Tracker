@@ -1,4 +1,4 @@
-import type { ShieldState } from "../../core/types";
+import type { DegreeOfSuccess, ShieldState } from "../../core/types";
 
 export interface TurnEconomyState {
   actionsUsed: [boolean, boolean, boolean];
@@ -38,16 +38,71 @@ export function toggleActionPip(
   return next;
 }
 
+export interface MapOptions {
+  hasFlurryEdge?: boolean;
+  level?: number;
+}
+
 /**
- * Returns [1st, 2nd, 3rd+] Strike attack bonuses accounting for Agile (-4/-8)
- * vs Standard (-5/-10) Multiple Attack Penalty.
+ * Returns [1st, 2nd, 3rd+] Strike attack bonuses accounting for Agile (-4/-8),
+ * Standard (-5/-10), and Ranger Flurry Edge (-3/-6 or -2/-4 Agile; Lv 17+ -2/-4 or -1/-2).
  */
 export function computeMapTiers(
   attackBonus: number,
-  isAgile = false
+  isAgile = false,
+  options?: MapOptions
 ): [number, number, number] {
-  const step = isAgile ? 4 : 5;
+  let step = isAgile ? 4 : 5;
+  if (options?.hasFlurryEdge) {
+    const masterful = (options.level ?? 1) >= 17;
+    if (masterful) {
+      step = isAgile ? 1 : 2;
+    } else {
+      step = isAgile ? 2 : 3;
+    }
+  }
   return [attackBonus, attackBonus - step, attackBonus - step * 2];
+}
+
+export function getMapStepLabel(isAgile = false, options?: MapOptions): string {
+  const [first, second, third] = computeMapTiers(0, isAgile, options);
+  const d1 = second - first;
+  const d2 = third - first;
+  if (options?.hasFlurryEdge) {
+    return isAgile ? `Flurry Agile (${d1}/${d2})` : `Flurry (${d1}/${d2})`;
+  }
+  return isAgile ? `Agile (${d1}/${d2})` : `MAP (${d1}/${d2})`;
+}
+
+/**
+ * Computes the next attacksThisTurn count, honoring:
+ * - Reactions never increment MAP
+ * - Non-attack actions never increment MAP
+ * - Exacting Strike / skipMapOnMiss: Fail / Crit Fail does NOT increment MAP
+ * - Multi-attack feats (e.g. Vicious Swing / Double Slice): increment by mapIncrement (e.g. +2)
+ */
+export function computeNextAttacksThisTurn(params: {
+  currentAttacks: number;
+  degree: DegreeOfSuccess;
+  isReaction: boolean;
+  hasAttackTrait: boolean;
+  skipMapOnMiss?: boolean;
+  mapIncrement?: number;
+}): number {
+  const {
+    currentAttacks,
+    degree,
+    isReaction,
+    hasAttackTrait,
+    skipMapOnMiss = false,
+    mapIncrement = 1,
+  } = params;
+
+  if (isReaction || !hasAttackTrait) return currentAttacks;
+  if (skipMapOnMiss && (degree === "fail" || degree === "crit_fail")) {
+    return currentAttacks;
+  }
+  return currentAttacks + Math.max(0, mapIncrement);
 }
 
 export function getActiveMapTierIndex(attacksThisTurn: number): 0 | 1 | 2 {
