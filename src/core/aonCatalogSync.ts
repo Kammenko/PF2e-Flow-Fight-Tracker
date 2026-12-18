@@ -4,11 +4,19 @@ import type {
   CharacterSheet,
   CombatActionSpec,
   DegreeOfSuccess,
+  MonsterAbilityEntry,
+  MonsterAttackEntry,
+  MonsterSpellEntry,
+  MonsterTemplate,
   SaveType,
   SpellActionVariant,
   SpellDictEntry,
 } from "./types";
 import { hydrateRemoteAonSpells } from "../features/pathbuilder/spellDict";
+import {
+  hydrateRemoteBestiary,
+  normalizeCreatureSize,
+} from "../features/battle/monsterCatalog";
 
 const SUPABASE_URL = (import.meta.env.VITE_SUPABASE_URL ?? "").trim();
 const SUPABASE_PUBLISHABLE_KEY = (
@@ -290,17 +298,44 @@ interface RawSupabaseActionRow {
   aon_url?: string | null;
 }
 
+interface RawSupabaseMonsterRow {
+  slug: string;
+  name: string;
+  level: number;
+  size: string;
+  traits?: string[] | null;
+  ac: number;
+  max_hp: number;
+  fortitude: number;
+  reflex: number;
+  will: number;
+  perception: number;
+  speed?: string | null;
+  immunities?: string[] | null;
+  resistances?: string[] | null;
+  weaknesses?: string[] | null;
+  attacks?: MonsterAttackEntry[] | null;
+  spell_dc?: number | null;
+  spell_attack?: number | null;
+  spells?: MonsterSpellEntry[] | null;
+  abilities?: MonsterAbilityEntry[] | null;
+  visual_notes?: string | null;
+  aon_url?: string | null;
+  updated_at?: string | null;
+}
+
 /**
- * Fetches live AoN-sourced PF2e spells and MAP-aware combat feat actions from
- * Supabase (`public.pf2e_spells` and `public.pf2e_combat_actions`) when configured.
+ * Fetches live AoN-sourced PF2e spells, MAP-aware combat feat actions, and
+ * bestiary monsters from Supabase when configured.
  * Silently no-ops if Supabase env vars are missing or network is offline.
  */
 export async function syncAonCatalogFromSupabase(): Promise<{
   spellsLoaded: number;
   actionsLoaded: number;
+  monstersLoaded: number;
 }> {
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY) {
-    return { spellsLoaded: 0, actionsLoaded: 0 };
+    return { spellsLoaded: 0, actionsLoaded: 0, monstersLoaded: 0 };
   }
 
   try {
@@ -308,9 +343,10 @@ export async function syncAonCatalogFromSupabase(): Promise<{
       auth: { persistSession: false, autoRefreshToken: false },
     });
 
-    const [spellsRes, actionsRes] = await Promise.all([
+    const [spellsRes, actionsRes, monstersRes] = await Promise.all([
       client.from("pf2e_spells").select("*"),
       client.from("pf2e_combat_actions").select("*"),
+      client.from("pf2e_monsters").select("*"),
     ]);
 
     let spellsLoaded = 0;
@@ -363,10 +399,60 @@ export async function syncAonCatalogFromSupabase(): Promise<{
       actionsLoaded = actionsRes.data.length;
     }
 
-    return { spellsLoaded, actionsLoaded };
+    let monstersLoaded = 0;
+    if (!monstersRes.error && Array.isArray(monstersRes.data)) {
+      const mappedMonsters: MonsterTemplate[] = (
+        monstersRes.data as RawSupabaseMonsterRow[]
+      ).map((row) => ({
+        id: `sb-${row.slug}`,
+        slug: row.slug,
+        name: row.name,
+        level: row.level ?? 0,
+        size: normalizeCreatureSize(row.size),
+        traits: Array.isArray(row.traits) ? row.traits : [],
+        ac: row.ac ?? 15,
+        maxHp: Math.max(1, row.max_hp ?? 15),
+        fortitude: row.fortitude ?? 0,
+        reflex: row.reflex ?? 0,
+        will: row.will ?? 0,
+        perception: row.perception ?? 0,
+        speed: row.speed ?? "25 ft",
+        immunities:
+          Array.isArray(row.immunities) && row.immunities.length > 0
+            ? row.immunities
+            : undefined,
+        resistances:
+          Array.isArray(row.resistances) && row.resistances.length > 0
+            ? row.resistances
+            : undefined,
+        weaknesses:
+          Array.isArray(row.weaknesses) && row.weaknesses.length > 0
+            ? row.weaknesses
+            : undefined,
+        attacks: Array.isArray(row.attacks) ? row.attacks : [],
+        spellDc: row.spell_dc ?? undefined,
+        spellAttack: row.spell_attack ?? undefined,
+        spells:
+          Array.isArray(row.spells) && row.spells.length > 0
+            ? row.spells
+            : undefined,
+        abilities:
+          Array.isArray(row.abilities) && row.abilities.length > 0
+            ? row.abilities
+            : undefined,
+        visualNotes: row.visual_notes ?? undefined,
+        aonUrl: row.aon_url ?? undefined,
+        source: "supabase",
+        updatedAt: row.updated_at ? new Date(row.updated_at).getTime() : Date.now(),
+      }));
+      hydrateRemoteBestiary(mappedMonsters);
+      monstersLoaded = mappedMonsters.length;
+    }
+
+    return { spellsLoaded, actionsLoaded, monstersLoaded };
   } catch (err) {
     console.warn("[PF2e Flow] Optional AoN Supabase catalog sync skipped:", err);
-    return { spellsLoaded: 0, actionsLoaded: 0 };
+    return { spellsLoaded: 0, actionsLoaded: 0, monstersLoaded: 0 };
   }
 }
 

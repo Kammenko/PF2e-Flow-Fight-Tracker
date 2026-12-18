@@ -347,6 +347,176 @@ export interface FightSession {
   events: CombatEvent[];
 }
 
+export type CreatureSize =
+  | "tiny"
+  | "small"
+  | "medium"
+  | "large"
+  | "huge"
+  | "gargantuan";
+
+export interface MonsterAttackEntry {
+  id: string;
+  name: string;
+  attackBonus: number;
+  damageFormula: string;
+  damageType: string;
+  isRanged: boolean;
+  isAgile?: boolean;
+  traits: string[];
+  effectNote?: string;
+}
+
+export interface MonsterSpellEntry {
+  name: string;
+  rank: number;
+  usesPerDay?: number;
+  notes?: string;
+}
+
+export interface MonsterAbilityEntry {
+  name: string;
+  actions?: string;
+  description: string;
+}
+
+export interface TokenSnapshot {
+  imageUrl?: string;
+  imageWidth?: number;
+  imageHeight?: number;
+  gridDpi?: number;
+  scaleX?: number;
+  scaleY?: number;
+  gridSize: { width: number; height: number };
+}
+
+export interface MonsterTemplate {
+  id: string;
+  slug: string;
+  name: string;
+  level: number;
+  size: CreatureSize;
+  traits: string[];
+  ac: number;
+  maxHp: number;
+  fortitude: number;
+  reflex: number;
+  will: number;
+  perception: number;
+  speed: string;
+  immunities?: string[];
+  resistances?: string[];
+  weaknesses?: string[];
+  attacks: MonsterAttackEntry[];
+  spellDc?: number;
+  spellAttack?: number;
+  spells?: MonsterSpellEntry[];
+  abilities?: MonsterAbilityEntry[];
+  visualNotes?: string;
+  defaultToken?: TokenSnapshot;
+  aonUrl?: string;
+  source: "custom" | "supabase" | "imported";
+  updatedAt: number;
+}
+
+export interface PlannedMonsterSlot {
+  id: string;
+  templateId: string;
+  displayName: string;
+  countIndex?: number;
+  linkedTokenId?: string;
+  plannedPosition?: { x: number; y: number };
+  plannedGridCell?: { x: number; y: number };
+  tokenSnapshot?: TokenSnapshot;
+  startHidden?: boolean;
+  initiativeOverride?: number;
+  notes?: string;
+}
+
+export interface PlannedEncounter {
+  id: string;
+  name: string;
+  setting?: string;
+  includePartyPcs: boolean;
+  slots: PlannedMonsterSlot[];
+  createdAt: number;
+  updatedAt: number;
+}
+
+export type PlayerHpVisibility = "hidden" | "status_bar" | "exact";
+
+export interface BattleVisibilitySettings {
+  showInitiativeToPlayers: boolean;
+  playerMonsterHp: PlayerHpVisibility;
+  showMapOverlaysToPlayers: boolean;
+  showGmMapOverlays: boolean;
+}
+
+export interface BattleCombatant {
+  id: string;
+  side: "pc" | "npc";
+  name: string;
+  characterKey?: string;
+  monsterTemplateId?: string;
+  linkedTokenId?: string;
+  plannedPosition?: { x: number; y: number };
+  tokenSnapshot?: TokenSnapshot;
+  initiative: number | null;
+  initiativeBonus: number;
+  ac: number;
+  maxHp: number;
+  currentHp: number;
+  fortitude?: number;
+  reflex?: number;
+  will?: number;
+  activeConditions: ConditionEntry[];
+  persistentDamage?: PersistentDamageEntry[];
+  isHiddenFromPlayers: boolean;
+  isDefeated: boolean;
+  expendedAbilityUses?: Record<string, number>;
+}
+
+export interface ActiveBattleState {
+  id: string;
+  encounterId?: string;
+  fightSessionId: string;
+  name: string;
+  status: "prep" | "active" | "ended";
+  round: number;
+  activeTurnIndex: number;
+  combatants: BattleCombatant[];
+  visibility: BattleVisibilitySettings;
+  updatedAt: number;
+}
+
+export interface PlayerBattleCombatantView {
+  id: string;
+  side: "pc" | "npc";
+  name: string;
+  characterKey?: string;
+  linkedTokenId?: string;
+  initiative: number | null;
+  ac?: number;
+  currentHp?: number;
+  maxHp?: number;
+  hpPercent?: number;
+  statusLabel?: "Healthy" | "Wounded" | "Bloodied" | "Critical" | "Defeated";
+  activeConditions: ConditionEntry[];
+  isDefeated: boolean;
+}
+
+export interface PlayerBattleSnapshot {
+  visible: boolean;
+  battleId?: string;
+  name?: string;
+  round?: number;
+  activeTurnCombatantId?: string;
+  showMapOverlays?: boolean;
+  playerMonsterHp?: PlayerHpVisibility;
+  combatants: PlayerBattleCombatantView[];
+  updatedAt: number;
+}
+
 export interface CampaignBackupDocument {
   schema: "pf2e-flow-campaign-backup/v1";
   exportedAt: string;
@@ -356,4 +526,7 @@ export interface CampaignBackupDocument {
   assignments: PlayerSheetAssignment[];
   customSpells: StoredSpellMetadata[];
   fightSessions: FightSession[];
+  monsterTemplates?: MonsterTemplate[];
+  plannedEncounters?: PlannedEncounter[];
+  activeBattle?: ActiveBattleState | null;
 }
