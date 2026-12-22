@@ -674,6 +674,8 @@ function shortDamageType(raw: string): string {
 }
 
 function safeInt(value: unknown, fallback: number): number {
+  if (value === null || value === undefined) return fallback;
+  if (typeof value === "string" && value.trim() === "") return fallback;
   const n = Number(value);
   return Number.isFinite(n) ? Math.round(n) : fallback;
 }
@@ -952,6 +954,72 @@ export function parseImportedMonsterJson(rawText: string): MonsterTemplate {
       };
     });
 
+  const flatStringList = (raw: unknown): string[] | undefined => {
+    if (!Array.isArray(raw)) return undefined;
+    const out = raw
+      .map((x) =>
+        typeof x === "string"
+          ? x.trim()
+          : x && typeof x === "object"
+          ? `${(x as Record<string, unknown>).type ?? ""} ${
+              (x as Record<string, unknown>).value ?? ""
+            }`.trim()
+          : ""
+      )
+      .filter(Boolean);
+    return out.length > 0 ? out : undefined;
+  };
+
+  const flatSpells: MonsterSpellEntry[] | undefined = Array.isArray(data.spells)
+    ? data.spells
+        .map((s) => {
+          if (typeof s === "string") return { name: s.trim(), rank: 1 };
+          if (s && typeof s === "object") {
+            const o = s as Record<string, unknown>;
+            const spName = String(o.name ?? "").trim();
+            if (!spName) return null;
+            return {
+              name: spName,
+              rank: readVal(o.rank ?? o.level, 1),
+              usesPerDay:
+                o.usesPerDay !== undefined ? readVal(o.usesPerDay, 1) : undefined,
+              notes: o.notes ? String(o.notes) : undefined,
+            };
+          }
+          return null;
+        })
+        .filter((x): x is MonsterSpellEntry => Boolean(x))
+    : undefined;
+
+  const flatAbilities: MonsterAbilityEntry[] | undefined = Array.isArray(
+    data.abilities
+  )
+    ? data.abilities
+        .map((a): MonsterAbilityEntry | null => {
+          if (!a || typeof a !== "object") return null;
+          const o = a as Record<string, unknown>;
+          const abName = String(o.name ?? "").trim();
+          if (!abName) return null;
+          return {
+            name: abName,
+            actions: o.actions ? String(o.actions) : undefined,
+            description: stripHtml(String(o.description ?? "")),
+          };
+        })
+        .filter((x): x is MonsterAbilityEntry => x !== null)
+    : undefined;
+
+  const flatSpellDc =
+    data.spellDc !== undefined && data.spellDc !== null && data.spellDc !== ""
+      ? readVal(data.spellDc, 0) || undefined
+      : undefined;
+  const flatSpellAttack =
+    data.spellAttack !== undefined &&
+    data.spellAttack !== null &&
+    data.spellAttack !== ""
+      ? readVal(data.spellAttack, 0) || undefined
+      : undefined;
+
   return {
     id: `imp-${slugifyMonsterName(name)}-${Date.now().toString(36)}`,
     slug: slugifyMonsterName(name),
@@ -966,7 +1034,17 @@ export function parseImportedMonsterJson(rawText: string): MonsterTemplate {
     will,
     perception,
     speed,
+    immunities: flatStringList(data.immunities),
+    resistances: flatStringList(data.resistances),
+    weaknesses: flatStringList(data.weaknesses),
     attacks,
+    spellDc: flatSpellDc,
+    spellAttack: flatSpellAttack,
+    spells: flatSpells && flatSpells.length > 0 ? flatSpells : undefined,
+    abilities:
+      flatAbilities && flatAbilities.length > 0 ? flatAbilities : undefined,
+    visualNotes: typeof data.visualNotes === "string" ? data.visualNotes : undefined,
+    aonUrl: typeof data.aonUrl === "string" ? data.aonUrl : undefined,
     source: "imported",
     updatedAt: Date.now(),
   };

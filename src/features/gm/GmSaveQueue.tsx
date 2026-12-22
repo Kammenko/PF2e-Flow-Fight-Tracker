@@ -60,6 +60,7 @@ export function GmSaveQueue({
   const [drafts, setDrafts] = useState<Record<string, Record<string, DraftTargetState>>>(
     {}
   );
+  const [appliedTargets, setAppliedTargets] = useState<Record<string, boolean>>({});
 
   const getDraft = (
     requestId: string,
@@ -208,27 +209,45 @@ export function GmSaveQueue({
                       <div className="card-header">
                         <div className="row-title">{target.tokenName}</div>
                         {onApplyOutcomeToBattle &&
-                          (state.damage.trim() || state.condition.trim()) && (
-                            <button
-                              type="button"
-                              className="btn btn-secondary btn-xs"
-                              onClick={() =>
-                                onApplyOutcomeToBattle({
-                                  tokenId: target.tokenId,
-                                  targetName: target.tokenName,
-                                  damage: state.damage.trim()
-                                    ? Number(state.damage)
-                                    : undefined,
-                                  conditions: state.condition.trim()
-                                    ? [state.condition.trim()]
-                                    : undefined,
-                                })
-                              }
-                              title="Apply damage & condition to this target in the Battle Tracker"
-                            >
-                              Apply
-                            </button>
-                          )}
+                          (state.damage.trim() || state.condition.trim()) && (() => {
+                            const applyKey = `${req.id}:${target.tokenId}`;
+                            const isApplied = Boolean(appliedTargets[applyKey]);
+                            const parsedDmg = state.damage.trim()
+                              ? Number(state.damage)
+                              : undefined;
+                            const safeDmg =
+                              parsedDmg !== undefined && Number.isFinite(parsedDmg)
+                                ? parsedDmg
+                                : undefined;
+                            const conds = state.condition
+                              .split(",")
+                              .map((s) => s.trim())
+                              .filter(Boolean);
+                            return (
+                              <button
+                                type="button"
+                                className={`btn btn-xs ${
+                                  isApplied ? "btn-ghost" : "btn-secondary"
+                                }`}
+                                disabled={isApplied}
+                                onClick={() => {
+                                  onApplyOutcomeToBattle({
+                                    tokenId: target.tokenId,
+                                    targetName: target.tokenName,
+                                    damage: safeDmg,
+                                    conditions: conds.length > 0 ? conds : undefined,
+                                  });
+                                  setAppliedTargets((prev) => ({
+                                    ...prev,
+                                    [applyKey]: true,
+                                  }));
+                                }}
+                                title="Apply damage & condition to this target in the Battle Tracker"
+                              >
+                                {isApplied ? "Applied ✓" : "Apply"}
+                              </button>
+                            );
+                          })()}
                       </div>
                       <div className="save-degree-row">
                         {SAVE_DEGREES.map((deg) => (

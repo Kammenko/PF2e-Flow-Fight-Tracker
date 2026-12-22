@@ -59,7 +59,8 @@ import { getBestiaryTemplates } from "./monsterCatalog";
 import { BattleTrackerPanel } from "./BattleTrackerPanel";
 import { EncounterPlannerPanel } from "./EncounterPlannerPanel";
 import { MonsterLibraryPanel } from "./MonsterLibraryPanel";
-import { normalizeConditions, parseConditionString } from "../combat/conditions";
+import { normalizeConditions } from "../combat/conditions";
+import { applyBattleOutcomeToCombatants } from "../../core/reviewFixHelpers";
 
 type ConsoleMode = "live" | "planner" | "library";
 
@@ -356,32 +357,9 @@ export function BattleConsolePage() {
       return;
     }
     if (!activeBattle) return;
-    const nextCombatants = activeBattle.combatants.map((c) => {
-      const matches =
-        (params.tokenId && c.linkedTokenId === params.tokenId) ||
-        (params.targetName &&
-          c.name.toLowerCase() === params.targetName.toLowerCase());
-      if (!matches) return c;
-      const nextHp =
-        params.damage !== undefined
-          ? Math.max(0, c.currentHp - params.damage)
-          : c.currentHp;
-      let nextConds = [...c.activeConditions];
-      for (const raw of params.conditions ?? []) {
-        const parsed = parseConditionString(raw);
-        if (!parsed) continue;
-        nextConds = nextConds.filter(
-          (x) => x.name.toLowerCase() !== parsed.name.toLowerCase()
-        );
-        nextConds.push(parsed);
-      }
-      return {
-        ...c,
-        currentHp: nextHp,
-        isDefeated: nextHp <= 0,
-        activeConditions: nextConds,
-      };
-    });
+    const { combatants: nextCombatants, matchedCombatant } =
+      applyBattleOutcomeToCombatants(activeBattle.combatants, params);
+    if (!matchedCombatant) return;
     handleUpdateBattle({ ...activeBattle, combatants: nextCombatants });
   };
 
@@ -416,17 +394,25 @@ export function BattleConsolePage() {
     setCloudBusy(true);
     setCloudNotice(null);
     try {
-      const pulled = await pullCampaignFromCloud(campaignCode).catch(() => null);
+      // Do NOT swallow network/RPC errors: abort push if we cannot safely verify remote campaign state
+      const pulled = await pullCampaignFromCloud(campaignCode);
       const existing = pulled?.backup;
+      const [localVps, localAssigns, localSpells, localSessions] =
+        await Promise.all([
+          localStore.loadVisualProfiles(),
+          localStore.loadAssignments(),
+          localStore.loadCustomSpells(),
+          localStore.loadFightSessions(),
+        ]);
       const merged: CampaignBackupDocument = {
         schema: "pf2e-flow-campaign-backup/v1",
         exportedAt: new Date().toISOString(),
-        activeSessionId: existing?.activeSessionId,
+        activeSessionId: existing?.activeSessionId ?? localStore.getActiveSessionId() ?? undefined,
         characters: existing?.characters ?? characters,
-        visualProfiles: existing?.visualProfiles ?? [],
-        assignments: existing?.assignments ?? [],
-        customSpells: existing?.customSpells ?? [],
-        fightSessions: existing?.fightSessions ?? [],
+        visualProfiles: existing?.visualProfiles ?? localVps,
+        assignments: existing?.assignments ?? localAssigns,
+        customSpells: existing?.customSpells ?? localSpells,
+        fightSessions: existing?.fightSessions ?? localSessions,
         monsterTemplates,
         plannedEncounters,
         activeBattle,
@@ -434,7 +420,11 @@ export function BattleConsolePage() {
       await pushCampaignToCloud(campaignCode, merged);
       setCloudNotice("Synced planned encounters & monsters to Supabase Cloud!");
     } catch (err) {
-      setCloudNotice(err instanceof Error ? err.message : "Cloud push failed.");
+      setCloudNotice(
+        `Save aborted to protect cloud campaign data: ${
+          err instanceof Error ? err.message : "Could not reach Supabase."
+        }`
+      );
     } finally {
       setCloudBusy(false);
     }

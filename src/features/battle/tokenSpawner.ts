@@ -111,8 +111,8 @@ export async function spawnSingleCombatantToken(
     .name(combatant.name)
     .plainText(combatant.name)
     .position({
-      x: pos.x || dpi * 2,
-      y: pos.y || dpi * 2,
+      x: pos.x ?? dpi * 2,
+      y: pos.y ?? dpi * 2,
     })
     .scale({
       x: combatant.tokenSnapshot?.scaleX ?? 1,

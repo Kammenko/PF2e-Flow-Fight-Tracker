@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Play,
   Plus,
@@ -58,6 +58,14 @@ export function EncounterPlannerPanel({
   const [pinningSlotId, setPinningSlotId] = useState<string | null>(null);
   const [quickAddTemplateId, setQuickAddTemplateId] = useState<string>("");
   const [isStarting, setIsStarting] = useState(false);
+  const pinCleanupRef = useRef<(() => void) | null>(null);
+
+  useEffect(() => {
+    return () => {
+      pinCleanupRef.current?.();
+      pinCleanupRef.current = null;
+    };
+  }, []);
 
   const activeId = selectedEncounterId || localSelectedId || encounters[0]?.id || "";
   const selectedEncounter =
@@ -175,24 +183,36 @@ export function EncounterPlannerPanel({
       return;
     }
     if (!isObrAvailable) return;
+    pinCleanupRef.current?.();
+    pinCleanupRef.current = null;
     setPinningSlotId(slotId);
-    await startPinSpotMode((pos, gridCell) => {
+    const cleanup = await startPinSpotMode((pos, gridCell) => {
       updateSlot(slotId, {
         plannedPosition: pos,
         plannedGridCell: gridCell,
       });
+      pinCleanupRef.current = null;
       setPinningSlotId(null);
     });
+    pinCleanupRef.current = cleanup;
+  };
+
+  const handleLaunchEncounter = async (
+    enc: PlannedEncounter,
+    spawnPlannedUnplaced: boolean
+  ) => {
+    if (isStarting) return;
+    setIsStarting(true);
+    try {
+      await onStartEncounter(enc, { spawnPlannedUnplaced });
+    } finally {
+      setIsStarting(false);
+    }
   };
 
   const handleLaunch = async (spawnPlannedUnplaced: boolean) => {
     if (!selectedEncounter) return;
-    setIsStarting(true);
-    try {
-      await onStartEncounter(selectedEncounter, { spawnPlannedUnplaced });
-    } finally {
-      setIsStarting(false);
-    }
+    await handleLaunchEncounter(selectedEncounter, spawnPlannedUnplaced);
   };
 
   return (
@@ -246,9 +266,7 @@ export function EncounterPlannerPanel({
                       type="button"
                       className="btn btn-primary btn-xs"
                       disabled={isStarting}
-                      onClick={() =>
-                        void onStartEncounter(enc, { spawnPlannedUnplaced: true })
-                      }
+                      onClick={() => void handleLaunchEncounter(enc, true)}
                       title="Start this fight immediately (1 click)"
                     >
                       <Play size={10} /> Start

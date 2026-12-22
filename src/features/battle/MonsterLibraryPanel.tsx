@@ -16,6 +16,7 @@ import type {
 import {
   getBestiaryTemplates,
   parseImportedMonsterJson,
+  sizeToGridDimensions,
   slugifyMonsterName,
 } from "./monsterCatalog";
 
@@ -51,6 +52,7 @@ export function MonsterLibraryPanel({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
 
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [sourceTemplate, setSourceTemplate] = useState<MonsterTemplate | null>(null);
   const [name, setName] = useState("");
   const [level, setLevel] = useState("1");
   const [size, setSize] = useState<CreatureSize>("medium");
@@ -105,6 +107,7 @@ export function MonsterLibraryPanel({
     setStatusMsg(null);
     if (!tpl) {
       setEditingId(null);
+      setSourceTemplate(null);
       setName("");
       setLevel("1");
       setSize("medium");
@@ -133,6 +136,7 @@ export function MonsterLibraryPanel({
 
     const isCustom = tpl.source !== "supabase";
     setEditingId(isCustom ? tpl.id : null);
+    setSourceTemplate(tpl);
     setName(isCustom ? tpl.name : `${tpl.name} (Custom)`);
     setLevel(String(tpl.level));
     setSize(tpl.size);
@@ -169,53 +173,70 @@ export function MonsterLibraryPanel({
       return;
     }
 
+    const baseFirstAtk = sourceTemplate?.attacks[0];
+    const primaryAtk: MonsterAttackEntry = {
+      id: baseFirstAtk?.id ?? `${slugifyMonsterName(atkName || "strike")}-0`,
+      name: atkName.trim() || "Strike",
+      attackBonus: Number(atkBonus) || 0,
+      damageFormula: atkDmg.trim() || "1d6",
+      damageType: atkType.trim() || "B",
+      isRanged: atkRanged,
+      isAgile: atkAgile,
+      traits: Array.from(
+        new Set([
+          ...(baseFirstAtk?.traits ?? []).filter((t) => t.toLowerCase() !== "agile"),
+          ...(atkAgile ? ["agile"] : []),
+        ])
+      ),
+      effectNote: baseFirstAtk?.effectNote,
+    };
+    // Preserve secondary strikes from duplicated/edited statblocks
     const attacks: MonsterAttackEntry[] = [
-      {
-        id: `${slugifyMonsterName(atkName || "strike")}-0`,
-        name: atkName.trim() || "Strike",
-        attackBonus: Number(atkBonus) || 0,
-        damageFormula: atkDmg.trim() || "1d6",
-        damageType: atkType.trim() || "B",
-        isRanged: atkRanged,
-        isAgile: atkAgile,
-        traits: atkAgile ? ["agile"] : [],
-      },
+      primaryAtk,
+      ...(sourceTemplate?.attacks.slice(1) ?? []),
     ];
 
+    const origSpellMap = new Map(
+      (sourceTemplate?.spells ?? []).map((s) => [s.name.toLowerCase(), s])
+    );
     const spells = spellsText
       .split(",")
       .map((s) => s.trim())
       .filter(Boolean)
       .map((raw) => {
         const m = raw.match(/^(.+?)\s*\(R(\d+)\)$/i);
-        return m
-          ? { name: m[1].trim(), rank: Number(m[2]) }
-          : { name: raw, rank: 1 };
+        const spName = m ? m[1].trim() : raw;
+        const rank = m ? Number(m[2]) : 1;
+        const orig = origSpellMap.get(spName.toLowerCase());
+        return {
+          name: spName,
+          rank,
+          ...(orig?.usesPerDay !== undefined ? { usesPerDay: orig.usesPerDay } : {}),
+          ...(orig?.notes ? { notes: orig.notes } : {}),
+        };
       });
 
+    const origAbMap = new Map(
+      (sourceTemplate?.abilities ?? []).map((a) => [a.name.toLowerCase(), a])
+    );
     const abilities = abilitiesText
       .split("\n")
       .map((line) => line.trim())
       .filter(Boolean)
       .map((line) => {
         const idx = line.indexOf(":");
-        if (idx > 0) {
-          return {
-            name: line.slice(0, idx).trim(),
-            actions: "1",
-            description: line.slice(idx + 1).trim(),
-          };
-        }
-        return { name: line, actions: "1", description: "" };
+        const abName = idx > 0 ? line.slice(0, idx).trim() : line;
+        const desc = idx > 0 ? line.slice(idx + 1).trim() : "";
+        const orig = origAbMap.get(abName.toLowerCase());
+        return {
+          name: abName,
+          actions: orig?.actions ?? "1",
+          description: desc,
+        };
       });
 
     const parsedDc = spellDc.trim() ? Number(spellDc) : undefined;
-    const gridDims =
-      size === "large"
-        ? { width: 2, height: 2 }
-        : size === "huge"
-        ? { width: 3, height: 3 }
-        : { width: 1, height: 1 };
+    const gridDims = sizeToGridDimensions(size);
 
     const tpl: MonsterTemplate = {
       id: editingId ?? `custom-${slugifyMonsterName(cleanName)}-${Date.now().toString(36)}`,
@@ -234,14 +255,19 @@ export function MonsterLibraryPanel({
       will: Number(will) || 0,
       perception: Number(perception) || 0,
       speed: speed.trim() || "25 ft",
+      immunities: sourceTemplate?.immunities,
+      resistances: sourceTemplate?.resistances,
+      weaknesses: sourceTemplate?.weaknesses,
       attacks,
       spellDc: parsedDc && !Number.isNaN(parsedDc) ? parsedDc : undefined,
+      spellAttack: sourceTemplate?.spellAttack,
       spells: spells.length > 0 ? spells : undefined,
       abilities: abilities.length > 0 ? abilities : undefined,
       visualNotes: visualNotes.trim() || undefined,
+      aonUrl: sourceTemplate?.aonUrl,
       defaultToken: tokenImgUrl.trim()
         ? { imageUrl: tokenImgUrl.trim(), gridSize: gridDims }
-        : undefined,
+        : sourceTemplate?.defaultToken,
       source: "custom",
       updatedAt: Date.now(),
     };

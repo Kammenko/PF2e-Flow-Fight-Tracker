@@ -3,7 +3,9 @@ export const EXTENSION_VERSION = "1.0.0";
 export const GITHUB_REPO_URL = "https://github.com/Kammenko/PF2e-Flow-Fight-Tracker";
 export const FEEDBACK_ENDPOINT_URL =
   "https://weqegfdhuyqfaxsotqfy.supabase.co/functions/v1/submit-feedback";
-export const ICON_URL = `${import.meta.env.BASE_URL}icon.svg`;
+const BASE_URL =
+  (import.meta as unknown as { env?: Record<string, string> }).env?.BASE_URL ?? "/";
+export const ICON_URL = `${BASE_URL}icon.svg`;
 
 export const BROADCAST_CHANNELS = {
   SAVE_REQUESTED: `${EXTENSION_ID}/save-requested`,

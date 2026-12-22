@@ -25,7 +25,7 @@ import type {
   PlayerHpVisibility,
   TokenRef,
 } from "../../core/types";
-import { formatCondition } from "../combat/conditions";
+import { formatCondition, parseConditionString } from "../combat/conditions";
 import { getBestiaryTemplates } from "./monsterCatalog";
 import { MonsterLibraryPanel } from "./MonsterLibraryPanel";
 import { EncounterPlannerPanel } from "./EncounterPlannerPanel";
@@ -269,12 +269,8 @@ export function BattleTrackerPanel({
   };
 
   const handleAddConditionToCombatant = (c: BattleCombatant) => {
-    const clean = quickCondText.trim();
-    if (!clean) return;
-    const m = clean.match(/^(.+?)\s+(\d+)$/);
-    const entry = m
-      ? { name: m[1].trim(), value: Number(m[2]) }
-      : { name: clean };
+    const entry = parseConditionString(quickCondText);
+    if (!entry) return;
     const existing = c.activeConditions.filter(
       (x) => x.name.toLowerCase() !== entry.name.toLowerCase()
     );
@@ -773,34 +769,49 @@ export function BattleTrackerPanel({
           onSaveTemplate={onSaveTemplate}
           onDeleteTemplate={onDeleteTemplate}
           catalogVersion={catalogVersion}
-          onAddToEncounter={
-            encounters.length > 0
-              ? (tpl, count) => {
-                  const target =
-                    encounters.find((e) => e.id === selectedEncId) ?? encounters[0];
-                  if (!target) return;
-                  const existingSame = target.slots.filter(
-                    (s) => s.templateId === tpl.id
-                  ).length;
-                  const added = Array.from({ length: count }, (_, i) => ({
-                    id: `slot-${crypto.randomUUID().slice(0, 8)}`,
-                    templateId: tpl.id,
-                    displayName:
-                      count > 1 || existingSame > 0
-                        ? `${tpl.name} #${existingSame + i + 1}`
-                        : tpl.name,
-                    countIndex: existingSame + i + 1,
-                    tokenSnapshot: tpl.defaultToken,
-                    startHidden: false,
-                  }));
-                  onSaveEncounter({
-                    ...target,
-                    slots: [...target.slots, ...added],
-                    updatedAt: Date.now(),
-                  });
-                }
-              : undefined
-          }
+          onAddToEncounter={(tpl, count) => {
+            const target =
+              encounters.find((e) => e.id === selectedEncId) ?? encounters[0];
+            if (!target) {
+              const fresh: PlannedEncounter = {
+                id: `enc-${crypto.randomUUID().slice(0, 8)}`,
+                name: "Planned Fight 1",
+                includePartyPcs: true,
+                slots: Array.from({ length: count }, (_, i) => ({
+                  id: `slot-${crypto.randomUUID().slice(0, 8)}`,
+                  templateId: tpl.id,
+                  displayName: count > 1 ? `${tpl.name} #${i + 1}` : tpl.name,
+                  countIndex: i + 1,
+                  tokenSnapshot: tpl.defaultToken,
+                  startHidden: false,
+                })),
+                createdAt: Date.now(),
+                updatedAt: Date.now(),
+              };
+              onSaveEncounter(fresh);
+              setSelectedEncId(fresh.id);
+              return;
+            }
+            const existingSame = target.slots.filter(
+              (s) => s.templateId === tpl.id
+            ).length;
+            const added = Array.from({ length: count }, (_, i) => ({
+              id: `slot-${crypto.randomUUID().slice(0, 8)}`,
+              templateId: tpl.id,
+              displayName:
+                count > 1 || existingSame > 0
+                  ? `${tpl.name} #${existingSame + i + 1}`
+                  : tpl.name,
+              countIndex: existingSame + i + 1,
+              tokenSnapshot: tpl.defaultToken,
+              startHidden: false,
+            }));
+            onSaveEncounter({
+              ...target,
+              slots: [...target.slots, ...added],
+              updatedAt: Date.now(),
+            });
+          }}
         />
       )}
     </div>

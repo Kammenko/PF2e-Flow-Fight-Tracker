@@ -74,10 +74,11 @@ import {
   type AoeLivePreviewState,
 } from "./features/aoe/aoeTool";
 import {
+  applyHpChangeWithDying,
   getEffectiveConditions,
   normalizeConditions,
-  parseConditionString,
 } from "./features/combat/conditions";
+import { applyBattleOutcomeToCombatants } from "./core/reviewFixHelpers";
 import {
   createFreshTurnEconomy,
   spendActionPips,
@@ -165,6 +166,7 @@ export function App() {
   const [playerBattleSnapshot, setPlayerBattleSnapshot] =
     useState<PlayerBattleSnapshot | null>(null);
   const [activeNpcCombatantId, setActiveNpcCombatantId] = useState<string | null>(null);
+  const [duePersistentNotice, setDuePersistentNotice] = useState<string | null>(null);
   const [consoleSecretVersion, setConsoleSecretVersion] = useState<number>(0);
   const bridgeHostRef = useRef<BridgeHostHandle | null>(null);
   const [aoePreview, setAoePreview] = useState<AoeLivePreviewState>({
@@ -553,19 +555,24 @@ export function App() {
         });
         return changed ? next : prev;
       });
-      // Keep active battle PC combatant vitals synced when a player edits HP/conditions
+      // Keep active battle PC combatant vitals synced when a player edits HP/conditions & re-broadcast BATTLE_SYNC
       setActiveBattle((prevBattle) => {
         if (!prevBattle || prevBattle.status !== "active") return prevBattle;
         let touched = false;
+        const matchedSheet = latestRef.current.characters.find(
+          (ch) => ch.characterKey === patch.characterKey
+        );
         const nextCombatants = prevBattle.combatants.map((c) => {
           if (c.side !== "pc" || c.characterKey !== patch.characterKey) return c;
           touched = true;
           const nextHp =
             patch.currentHp !== undefined ? patch.currentHp : c.currentHp;
+          const effectiveDying =
+            patch.dying !== undefined ? patch.dying : matchedSheet?.dying ?? 0;
           return {
             ...c,
             currentHp: nextHp,
-            isDefeated: nextHp <= 0 && (patch.dying ?? 0) >= 4,
+            isDefeated: nextHp <= 0 && effectiveDying >= 4,
             ...(patch.activeConditions !== undefined
               ? { activeConditions: patch.activeConditions }
               : {}),
@@ -577,6 +584,9 @@ export function App() {
         if (!touched) return prevBattle;
         const updated = { ...prevBattle, combatants: nextCombatants, updatedAt: Date.now() };
         void localStore.saveActiveBattle(updated);
+        if (isGm) {
+          void broadcastBattleSync(buildPlayerBattleSnapshot(updated));
+        }
         return updated;
       });
     });
@@ -751,6 +761,9 @@ export function App() {
     customSpells,
     fightSessions,
     activeSessionId,
+    monsterTemplates,
+    plannedEncounters,
+    activeBattle,
     buildCampaignBackup,
   ]);
 
@@ -929,20 +942,50 @@ export function App() {
         prev.map((c) => (c.characterKey === sheet.characterKey ? sheet : c))
       );
       void localStore.saveCharacter(sheet);
+      const normalizedConds = normalizeConditions(sheet.activeConditions);
       void broadcastPcVitalsPatch({
         characterKey: sheet.characterKey,
         senderPlayerId: obr.playerId,
         currentHp: sheet.currentHp,
         shield: sheet.shield,
-        activeConditions: normalizeConditions(sheet.activeConditions),
+        activeConditions: normalizedConds,
         persistentDamage: sheet.persistentDamage ?? [],
         dying: sheet.dying ?? 0,
         wounded: sheet.wounded ?? 0,
         heroPoints: sheet.heroPoints ?? 1,
         updatedAt: Date.now(),
       });
+      // Mirror PC vitals edits into activeBattle and re-broadcast BATTLE_SYNC for GM
+      if (isGm) {
+        setActiveBattle((prevBattle) => {
+          if (!prevBattle || prevBattle.status !== "active") return prevBattle;
+          let touched = false;
+          const nextCombatants = prevBattle.combatants.map((c) => {
+            if (c.side !== "pc" || c.characterKey !== sheet.characterKey) return c;
+            touched = true;
+            return {
+              ...c,
+              currentHp: sheet.currentHp,
+              ac: sheet.ac,
+              maxHp: sheet.maxHp,
+              activeConditions: normalizedConds,
+              persistentDamage: sheet.persistentDamage ?? [],
+              isDefeated: sheet.currentHp <= 0 && (sheet.dying ?? 0) >= 4,
+            };
+          });
+          if (!touched) return prevBattle;
+          const updated = {
+            ...prevBattle,
+            combatants: nextCombatants,
+            updatedAt: Date.now(),
+          };
+          void localStore.saveActiveBattle(updated);
+          void broadcastBattleSync(buildPlayerBattleSnapshot(updated));
+          return updated;
+        });
+      }
     },
-    [obr.playerId]
+    [obr.playerId, isGm]
   );
 
   const handleDeleteCharacter = useCallback((characterKey: string) => {
@@ -1015,7 +1058,16 @@ export function App() {
     (event: CombatEvent) => {
       const charKey = event.actorCharacterKey;
       const prevEco = turnEconomyByChar[charKey] ?? createFreshTurnEconomy();
-      const prevRes = resourcesMap[charKey];
+      const prevRes: SessionResources = resourcesMap[charKey]
+        ? {
+            ...resourcesMap[charKey],
+            expendedSlots: { ...resourcesMap[charKey].expendedSlots },
+          }
+        : {
+            characterKey: charKey,
+            expendedSlots: {},
+            expendedFocusPoints: 0,
+          };
       const prevChar = latestRef.current.characters.find(
         (c) => c.characterKey === charKey
       );
@@ -1028,7 +1080,7 @@ export function App() {
           sessionId: latestRef.current.activeSessionId,
           characterKey: charKey,
           previousTurnEconomy: prevEco,
-          previousResources: prevRes ? { ...prevRes, expendedSlots: { ...prevRes.expendedSlots } } : undefined,
+          previousResources: prevRes,
           previousCharacter: prevChar,
         })
       );
@@ -1156,10 +1208,12 @@ export function App() {
         prev.map((s) => {
           if (s.id !== entry.sessionId) return s;
           if (!s.events.some((e) => e.id === entry.eventId)) return s;
+          const remainingEvents = s.events.filter((e) => e.id !== entry.eventId);
+          setLatestEventId(remainingEvents[remainingEvents.length - 1]?.id);
           const updated: FightSession = {
             ...s,
             updatedAt: Date.now(),
-            events: s.events.filter((e) => e.id !== entry.eventId),
+            events: remainingEvents,
           };
           void localStore.saveFightSession(updated);
           return updated;
@@ -1184,10 +1238,7 @@ export function App() {
 
     if (entry.previousCharacter) {
       const sheet = entry.previousCharacter;
-      setCharacters((prev) =>
-        prev.map((c) => (c.characterKey === sheet.characterKey ? sheet : c))
-      );
-      void localStore.saveCharacter(sheet);
+      handleUpdateCharacter(sheet);
     }
 
     if (entry.restoredPendingSave) {
@@ -1335,11 +1386,75 @@ export function App() {
     return Array.from(map.values());
   }, [monsterTemplates, spellDbVersion]);
 
-  const persistAndSyncBattle = useCallback((nextBattle: ActiveBattleState | null) => {
-    setActiveBattle(nextBattle);
-    void localStore.saveActiveBattle(nextBattle);
-    void broadcastBattleSync(buildPlayerBattleSnapshot(nextBattle));
-  }, []);
+  const persistAndSyncBattle = useCallback(
+    (nextBattle: ActiveBattleState | null) => {
+      let syncedBattle = nextBattle;
+
+      // Sync any PC combatant vitals mutations back to CharacterSheet + PC_VITALS_PATCH
+      if (syncedBattle && isGm) {
+        const curChars = latestRef.current.characters;
+        const updatedCharsMap = new Map<string, CharacterSheet>();
+        const normalizedCombatants = syncedBattle.combatants.map((c) => {
+          if (c.side !== "pc" || !c.characterKey) return c;
+          const existingSheet = curChars.find(
+            (ch) => ch.characterKey === c.characterKey
+          );
+          if (!existingSheet) return c;
+
+          const prevCondSig = JSON.stringify(
+            normalizeConditions(existingSheet.activeConditions)
+          );
+          const nextCondSig = JSON.stringify(c.activeConditions);
+          const hpChanged = existingSheet.currentHp !== c.currentHp;
+          const condChanged = prevCondSig !== nextCondSig;
+          if (!hpChanged && !condChanged) return c;
+
+          let nextSheet: CharacterSheet = {
+            ...existingSheet,
+            activeConditions: c.activeConditions,
+            persistentDamage: c.persistentDamage ?? existingSheet.persistentDamage,
+          };
+          if (hpChanged) {
+            nextSheet = applyHpChangeWithDying(nextSheet, c.currentHp).sheet;
+          }
+          updatedCharsMap.set(nextSheet.characterKey, nextSheet);
+          return {
+            ...c,
+            currentHp: nextSheet.currentHp,
+            activeConditions: normalizeConditions(nextSheet.activeConditions),
+            isDefeated: nextSheet.currentHp <= 0 && (nextSheet.dying ?? 0) >= 4,
+          };
+        });
+
+        if (updatedCharsMap.size > 0) {
+          syncedBattle = { ...syncedBattle, combatants: normalizedCombatants };
+          setCharacters((prev) =>
+            prev.map((ch) => updatedCharsMap.get(ch.characterKey) ?? ch)
+          );
+          for (const updatedSheet of updatedCharsMap.values()) {
+            void localStore.saveCharacter(updatedSheet);
+            void broadcastPcVitalsPatch({
+              characterKey: updatedSheet.characterKey,
+              senderPlayerId: obr.playerId,
+              currentHp: updatedSheet.currentHp,
+              shield: updatedSheet.shield,
+              activeConditions: normalizeConditions(updatedSheet.activeConditions),
+              persistentDamage: updatedSheet.persistentDamage ?? [],
+              dying: updatedSheet.dying ?? 0,
+              wounded: updatedSheet.wounded ?? 0,
+              heroPoints: updatedSheet.heroPoints ?? 1,
+              updatedAt: Date.now(),
+            });
+          }
+        }
+      }
+
+      setActiveBattle(syncedBattle);
+      void localStore.saveActiveBattle(syncedBattle);
+      void broadcastBattleSync(buildPlayerBattleSnapshot(syncedBattle));
+    },
+    [isGm, obr.playerId]
+  );
 
   const handleSaveTemplate = useCallback((tpl: MonsterTemplate) => {
     setMonsterTemplates((prev) => {
@@ -1436,6 +1551,8 @@ export function App() {
         }));
         if (res.startedCombatant.side === "npc") {
           setActiveNpcCombatantId(res.startedCombatant.id);
+        } else {
+          setActiveNpcCombatantId(null);
         }
       }
 
@@ -1443,7 +1560,11 @@ export function App() {
         const list = res.persistentDamageDue
           .map((p) => `${p.formula} ${p.damageType} (DC ${p.flatCheckDc})`)
           .join(", ");
-        setUndoToast(`Persistent dmg due for ${res.endedCombatant.name}: ${list}`);
+        setDuePersistentNotice(
+          `Persistent dmg due for ${res.endedCombatant.name}: ${list}`
+        );
+      } else {
+        setDuePersistentNotice(null);
       }
     },
     [persistAndSyncBattle]
@@ -1551,41 +1672,15 @@ export function App() {
     }) => {
       const cur = latestRef.current.activeBattle;
       if (!cur || cur.status !== "active") return;
-      let matchedName: string | null = null;
-      const nextCombatants = cur.combatants.map((c) => {
-        const matches =
-          (params.tokenId && c.linkedTokenId === params.tokenId) ||
-          (params.targetName &&
-            c.name.toLowerCase() === params.targetName.toLowerCase());
-        if (!matches) return c;
-        matchedName = c.name;
-        const nextHp =
-          params.damage !== undefined
-            ? Math.max(0, c.currentHp - params.damage)
-            : c.currentHp;
-        let nextConds = [...c.activeConditions];
-        for (const raw of params.conditions ?? []) {
-          const parsed = parseConditionString(raw);
-          if (!parsed) continue;
-          nextConds = nextConds.filter(
-            (x) => x.name.toLowerCase() !== parsed.name.toLowerCase()
-          );
-          nextConds.push(parsed);
-        }
-        return {
-          ...c,
-          currentHp: nextHp,
-          isDefeated: nextHp <= 0,
-          activeConditions: nextConds,
-        };
-      });
-      if (!matchedName) return;
+      const { combatants: nextCombatants, matchedCombatant } =
+        applyBattleOutcomeToCombatants(cur.combatants, params);
+      if (!matchedCombatant) return;
       persistAndSyncBattle({
         ...cur,
         combatants: nextCombatants,
         updatedAt: Date.now(),
       });
-      setUndoToast(`Applied outcome to ${matchedName} in Battle Tracker.`);
+      setUndoToast(`Applied outcome to ${matchedCombatant.name} in Battle Tracker.`);
     },
     [persistAndSyncBattle]
   );
@@ -2074,6 +2169,22 @@ export function App() {
         )}
 
       <main className="app-content">
+        {duePersistentNotice && (
+          <div
+            className="reminder-banner reminder-banner-persistent"
+            style={{ marginBottom: 8, flexDirection: "row", justifyContent: "space-between", alignItems: "center" }}
+            role="alert"
+          >
+            <span>🔥 {duePersistentNotice}</span>
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={() => setDuePersistentNotice(null)}
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
         {undoToast && (
           <div className="alert alert-success" style={{ marginBottom: 8 }}>
             <span>↩ {undoToast}</span>

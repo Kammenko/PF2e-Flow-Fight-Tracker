@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Crosshair,
   Flame,
@@ -281,10 +281,13 @@ export function CombatActionPanel({
     ? activeCharacter.weapons.length - readyWeapons.length
     : 0;
 
-  // Sync default weapon & DC when active character/companion or stowed loadout changes
+  const prevCharKeyRef = useRef<string>("");
+
+  // Sync default weapon when loadout changes; only reset AoE DC/rank when switching characters
   useEffect(() => {
     if (!activeCharacter) {
       setSelectedWeaponId("");
+      prevCharKeyRef.current = "";
       return;
     }
     const available = activeCharacter.weapons.filter((w) => !w.isStowed);
@@ -292,14 +295,18 @@ export function CombatActionPanel({
     if (!stillValid) {
       setSelectedWeaponId(available[0]?.id ?? "");
     }
-    if (activeCharacter.spellCasters.length > 0) {
-      setAoeSaveDc(String(activeCharacter.spellCasters[0].spellDc));
-    } else if (
-      activeCharacter.focusSpellGroups &&
-      activeCharacter.focusSpellGroups.length > 0
-    ) {
-      setAoeSaveDc(String(activeCharacter.focusSpellGroups[0].spellDc));
-      setAoeRank(activeCharacter.focusSpellGroups[0].focusRank);
+    if (prevCharKeyRef.current !== activeCharacter.characterKey) {
+      prevCharKeyRef.current = activeCharacter.characterKey;
+      setLocalCasterTokenId("");
+      if (activeCharacter.spellCasters.length > 0) {
+        setAoeSaveDc(String(activeCharacter.spellCasters[0].spellDc));
+      } else if (
+        activeCharacter.focusSpellGroups &&
+        activeCharacter.focusSpellGroups.length > 0
+      ) {
+        setAoeSaveDc(String(activeCharacter.focusSpellGroups[0].spellDc));
+        setAoeRank(activeCharacter.focusSpellGroups[0].focusRank);
+      }
     }
   }, [activeCharacter, selectedWeaponId]);
 
@@ -989,7 +996,7 @@ export function CombatActionPanel({
         </div>
 
         <div className="btn-row">
-          {activeCharacter && (
+          {activeCharacter && !monsterContext && (
             <div className="hero-pips" title={`Hero Points: ${activeHeroPoints}/3`}>
               {[1, 2, 3].map((pip) => {
                 const filled = pip <= activeHeroPoints;
@@ -1047,8 +1054,8 @@ export function CombatActionPanel({
         </div>
       </div>
 
-      {/* Dying Recovery Check Banner (DC 10 + Dying) */}
-      {activeCharacter && activeDying > 0 && (
+      {/* Dying Recovery Check Banner (PCs only: DC 10 + Dying) */}
+      {activeCharacter && !monsterContext && activeDying > 0 && (
         <div className="reminder-banner reminder-banner-danger" role="alert">
           <div className="card-header">
             <span className="row-title">
@@ -1117,8 +1124,8 @@ export function CombatActionPanel({
         </div>
       )}
 
-      {/* 0 HP Dying Prompt (if HP is 0 and Dying not yet set) */}
-      {activeCharacter && activeCharacter.currentHp === 0 && activeDying === 0 && (
+      {/* 0 HP Dying Prompt (PCs only: if HP is 0 and Dying not yet set) */}
+      {activeCharacter && !monsterContext && activeCharacter.currentHp === 0 && activeDying === 0 && (
         <div className="reminder-banner reminder-banner-warn">
           <div className="card-header">
             <span className="row-title">
@@ -1367,6 +1374,56 @@ export function CombatActionPanel({
               ? ` · Weak: ${monsterContext.template.weaknesses.join(", ")}`
               : ""}
           </div>
+          {monsterContext.template.spells &&
+            monsterContext.template.spells.length > 0 && (
+              <div className="tactical-bar" style={{ marginTop: 4 }}>
+                {monsterContext.template.spells.map((sp) => {
+                  const key = `spell:${sp.name}`;
+                  const used =
+                    monsterContext.combatant.expendedAbilityUses?.[key] ?? 0;
+                  const maxUses = sp.usesPerDay;
+                  const remaining =
+                    maxUses !== undefined ? Math.max(0, maxUses - used) : undefined;
+                  const exhausted = remaining !== undefined && remaining <= 0;
+                  return (
+                    <button
+                      key={key}
+                      type="button"
+                      className="tactical-chip"
+                      disabled={exhausted}
+                      title={sp.notes ?? `Rank ${sp.rank} spell`}
+                      onClick={() => {
+                        monsterContext.onSpendAbilityUse?.(key);
+                        setAoeSpellName(sp.name);
+                        setAoeRank(sp.rank);
+                        if (monsterContext.template.spellDc) {
+                          setAoeSaveDc(String(monsterContext.template.spellDc));
+                        }
+                        const meta = lookupSpellMetadata(sp.name);
+                        if (meta?.area) {
+                          setAoeShape(meta.area.shape);
+                          setAoeSizeFt(meta.area.sizeFt);
+                          setMode("aoe");
+                        } else {
+                          setCustomActionName(sp.name);
+                          setMode("spell_attack");
+                        }
+                        setLastLoggedBanner(
+                          `Loaded ${sp.name} (R${sp.rank}) for ${monsterContext.combatant.name}${
+                            remaining !== undefined
+                              ? ` · ${Math.max(0, remaining - 1)}/${maxUses} left`
+                              : ""
+                          }.`
+                        );
+                      }}
+                    >
+                      ✦ {sp.name} (R{sp.rank}
+                      {remaining !== undefined ? ` · ${remaining}/${maxUses}` : ""})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           {monsterContext.template.abilities &&
             monsterContext.template.abilities.length > 0 && (
               <div className="tactical-bar" style={{ marginTop: 4 }}>
@@ -1437,21 +1494,23 @@ export function CombatActionPanel({
           <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
             <CheckCircle2 size={14} /> <span>{lastLoggedBanner}</span>
           </span>
-          {pendingApplyOutcome && onApplyOutcomeToBattle && (
-            <button
-              type="button"
-              className="btn btn-primary btn-xs"
-              onClick={() => {
-                onApplyOutcomeToBattle(pendingApplyOutcome);
-                setPendingApplyOutcome(null);
-                setLastLoggedBanner(
-                  `Applied outcome to ${pendingApplyOutcome.targetName ?? "target"} in Battle Tracker.`
-                );
-              }}
-            >
-              Apply to Target
-            </button>
-          )}
+          {pendingApplyOutcome &&
+            onApplyOutcomeToBattle &&
+            Boolean(pendingApplyOutcome.tokenId || pendingApplyOutcome.targetName) && (
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                onClick={() => {
+                  onApplyOutcomeToBattle(pendingApplyOutcome);
+                  setPendingApplyOutcome(null);
+                  setLastLoggedBanner(
+                    `Applied outcome to ${pendingApplyOutcome.targetName ?? "target"} in Battle Tracker.`
+                  );
+                }}
+              >
+                Apply to Target
+              </button>
+            )}
         </div>
       )}
 

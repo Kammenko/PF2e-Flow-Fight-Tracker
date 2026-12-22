@@ -1,4 +1,4 @@
-import { DB_NAME, DB_VERSION } from "./constants";
+import { DB_NAME, DB_VERSION } from "./constants.ts";
 import type {
   ActiveBattleState,
   CampaignBackupDocument,
@@ -244,14 +244,32 @@ export function parseCampaignBackup(raw: unknown): CampaignBackupDocument {
   const fightSessions: FightSession[] = Array.isArray(obj.fightSessions)
     ? obj.fightSessions
         .filter((s): s is FightSession => Boolean(s && typeof s === "object" && s.id))
-        .map((s) => ({
-          id: String(s.id),
-          name: String(s.name || "Untitled Fight"),
-          createdAt: typeof s.createdAt === "number" ? s.createdAt : Date.now(),
-          updatedAt: typeof s.updatedAt === "number" ? s.updatedAt : Date.now(),
-          setting: typeof s.setting === "string" && s.setting.trim() ? s.setting.trim() : undefined,
-          events: Array.isArray(s.events) ? s.events : [],
-        }))
+        .map((s) => {
+          let targetConcealment: FightSession["targetConcealment"];
+          if (s.targetConcealment && typeof s.targetConcealment === "object") {
+            const clean: Record<string, "concealed" | "hidden"> = {};
+            for (const [k, v] of Object.entries(s.targetConcealment)) {
+              if (v === "concealed" || v === "hidden") {
+                clean[k] = v;
+              }
+            }
+            if (Object.keys(clean).length > 0) {
+              targetConcealment = clean;
+            }
+          }
+          return {
+            id: String(s.id),
+            name: String(s.name || "Untitled Fight"),
+            createdAt: typeof s.createdAt === "number" ? s.createdAt : Date.now(),
+            updatedAt: typeof s.updatedAt === "number" ? s.updatedAt : Date.now(),
+            setting:
+              typeof s.setting === "string" && s.setting.trim()
+                ? s.setting.trim()
+                : undefined,
+            targetConcealment,
+            events: Array.isArray(s.events) ? s.events : [],
+          };
+        })
     : [];
 
   return {

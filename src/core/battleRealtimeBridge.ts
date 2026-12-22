@@ -11,6 +11,12 @@ import type {
   TokenRef,
 } from "./types";
 import type { TurnEconomyState } from "../features/combat/turnEconomy";
+import {
+  chunkPayloadForRealtime,
+  reassembleRealtimeChunks,
+  sanitizeTokensForRealtime,
+  type RealtimeChunkEnvelope,
+} from "./reviewFixHelpers.ts";
 
 const GM_SECRET_LS_PREFIX = "pf2e_flow_gm_console_secret_";
 
@@ -101,7 +107,6 @@ export function parseBattleConsoleLocation(loc: {
   return { isBattleConsole: true, roomId, secret };
 }
 
-// Scoped Realtime payloads (kept small for Supabase Free-tier 250 KB cap)
 export interface BridgeBattlePayload {
   activeBattle: ActiveBattleState | null;
   turnEconomyByChar: Record<string, TurnEconomyState>;
@@ -179,6 +184,48 @@ export function createObrBattleBridgeHost(params: {
     config: { broadcast: { self: false } },
   });
 
+  let isSubscribed = false;
+  let closed = false;
+  const queuedByEvent = new Map<string, unknown>();
+  const timers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const sendRaw = (event: string, payload: unknown) => {
+    if (closed) return;
+    if (!isSubscribed) {
+      queuedByEvent.set(event, payload);
+      return;
+    }
+    const batchId = `${event}-${Date.now().toString(36)}-${Math.random()
+      .toString(36)
+      .slice(2, 6)}`;
+    const chunks = chunkPayloadForRealtime(batchId, payload, 140_000);
+    for (const chunk of chunks) {
+      void channel.send({ type: "broadcast", event, payload: chunk });
+    }
+  };
+
+  const sendDebounced = (event: string, payload: unknown, delayMs: number) => {
+    const existing = timers.get(event);
+    if (existing) clearTimeout(existing);
+    timers.set(
+      event,
+      setTimeout(() => {
+        timers.delete(event);
+        sendRaw(event, payload);
+      }, delayMs)
+    );
+  };
+
+  const heartbeatTimer = setInterval(() => {
+    if (isSubscribed && !closed) {
+      void channel.send({
+        type: "broadcast",
+        event: "HOST_HEARTBEAT",
+        payload: { at: Date.now() },
+      });
+    }
+  }, 8000);
+
   channel
     .on("broadcast", { event: "CONSOLE_HELLO" }, () => {
       params.onConsoleHello();
@@ -188,20 +235,47 @@ export function createObrBattleBridgeHost(params: {
         params.onCommand(payload as ConsoleCommand);
       }
     })
-    .subscribe();
-
-  const send = (event: string, payload: unknown) => {
-    void channel.send({ type: "broadcast", event, payload });
-  };
+    .subscribe((status) => {
+      if (status === "SUBSCRIBED" && !closed) {
+        isSubscribed = true;
+        for (const [ev, data] of queuedByEvent.entries()) {
+          sendRaw(ev, data);
+        }
+        queuedByEvent.clear();
+        void channel.send({
+          type: "broadcast",
+          event: "HOST_HEARTBEAT",
+          payload: { at: Date.now() },
+        });
+      }
+    });
 
   return {
-    pushBattle: (p) => send("BATTLE_STATE", p),
-    pushLibrary: (p) => send("LIBRARY_STATE", p),
-    pushTokens: (p) => send("TOKENS_STATE", p),
-    pushSaves: (p) => send("SAVES_STATE", p),
-    pushEvents: (p) => send("ACTIVE_EVENTS", p),
+    pushBattle: (p) => sendDebounced("BATTLE_STATE", p, 100),
+    pushLibrary: (p) => sendDebounced("LIBRARY_STATE", p, 150),
+    // Deduplicate tokens: send sanitized gmSceneTokens once; console derives visible tokens
+    pushTokens: (p) =>
+      sendDebounced(
+        "TOKENS_STATE",
+        { gmSceneTokens: sanitizeTokensForRealtime(p.gmSceneTokens) },
+        250
+      ),
+    pushSaves: (p) => sendRaw("SAVES_STATE", p),
+    pushEvents: (p) => sendDebounced("ACTIVE_EVENTS", p, 120),
     close: () => {
+      closed = true;
+      clearInterval(heartbeatTimer);
+      for (const t of timers.values()) clearTimeout(t);
+      timers.clear();
+      if (isSubscribed) {
+        void channel.send({
+          type: "broadcast",
+          event: "HOST_DISCONNECTED",
+          payload: { at: Date.now() },
+        });
+      }
       void client.removeChannel(channel);
+      void client.realtime.disconnect();
     },
   };
 }
@@ -234,6 +308,36 @@ export function createBattleConsoleClient(params: {
     config: { broadcast: { self: false } },
   });
 
+  const chunkBuffers = new Map<string, string[]>();
+  let lastSeenHostAt = 0;
+
+  const markAlive = () => {
+    lastSeenHostAt = Date.now();
+    params.onConnectedChange(true);
+  };
+
+  const staleCheckTimer = setInterval(() => {
+    if (lastSeenHostAt > 0 && Date.now() - lastSeenHostAt > 20_000) {
+      params.onConnectedChange(false);
+    }
+  }, 5000);
+
+  const decode = <T,>(payload: unknown): T | null => {
+    if (
+      payload &&
+      typeof payload === "object" &&
+      "batchId" in payload &&
+      "total" in payload &&
+      "data" in payload
+    ) {
+      return reassembleRealtimeChunks<T>(
+        chunkBuffers,
+        payload as RealtimeChunkEnvelope
+      );
+    }
+    return payload as T;
+  };
+
   const sendHello = () => {
     void channel.send({
       type: "broadcast",
@@ -243,25 +347,49 @@ export function createBattleConsoleClient(params: {
   };
 
   channel
+    .on("broadcast", { event: "HOST_HEARTBEAT" }, () => {
+      markAlive();
+    })
+    .on("broadcast", { event: "HOST_DISCONNECTED" }, () => {
+      lastSeenHostAt = 0;
+      params.onConnectedChange(false);
+    })
     .on("broadcast", { event: "BATTLE_STATE" }, ({ payload }) => {
-      params.onConnectedChange(true);
-      params.onBattleState(payload as BridgeBattlePayload);
+      const parsed = decode<BridgeBattlePayload>(payload);
+      if (!parsed) return;
+      markAlive();
+      params.onBattleState(parsed);
     })
     .on("broadcast", { event: "LIBRARY_STATE" }, ({ payload }) => {
-      params.onConnectedChange(true);
-      params.onLibraryState(payload as BridgeLibraryPayload);
+      const parsed = decode<BridgeLibraryPayload>(payload);
+      if (!parsed) return;
+      markAlive();
+      params.onLibraryState(parsed);
     })
     .on("broadcast", { event: "TOKENS_STATE" }, ({ payload }) => {
-      params.onConnectedChange(true);
-      params.onTokensState(payload as BridgeTokensPayload);
+      const parsed = decode<{ gmSceneTokens: TokenRef[]; sceneTokens?: TokenRef[] }>(
+        payload
+      );
+      if (!parsed) return;
+      markAlive();
+      const gmTokens = parsed.gmSceneTokens ?? [];
+      params.onTokensState({
+        gmSceneTokens: gmTokens,
+        sceneTokens:
+          parsed.sceneTokens ?? gmTokens.filter((t) => t.visible !== false),
+      });
     })
     .on("broadcast", { event: "SAVES_STATE" }, ({ payload }) => {
-      params.onConnectedChange(true);
-      params.onSavesState(payload as BridgeSavesPayload);
+      const parsed = decode<BridgeSavesPayload>(payload);
+      if (!parsed) return;
+      markAlive();
+      params.onSavesState(parsed);
     })
     .on("broadcast", { event: "ACTIVE_EVENTS" }, ({ payload }) => {
-      params.onConnectedChange(true);
-      params.onEventsState(payload as BridgeEventsPayload);
+      const parsed = decode<BridgeEventsPayload>(payload);
+      if (!parsed) return;
+      markAlive();
+      params.onEventsState(parsed);
     })
     .subscribe((status) => {
       if (status === "SUBSCRIBED") {
@@ -279,7 +407,9 @@ export function createBattleConsoleClient(params: {
       });
     },
     close: () => {
+      clearInterval(staleCheckTimer);
       void client.removeChannel(channel);
+      void client.realtime.disconnect();
     },
   };
 }

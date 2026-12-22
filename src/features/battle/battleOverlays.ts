@@ -135,7 +135,10 @@ function buildOverlayItemsForToken(params: {
       .build();
     items.push(track);
 
-    const fillW = Math.max(0, Math.round((barW * Math.max(0, Math.min(100, hpPercent))) / 100));
+    const fillW = Math.max(
+      0,
+      Math.round(((barW - 2) * Math.max(0, Math.min(100, hpPercent))) / 100)
+    );
     if (fillW > 0) {
       const fillColor =
         hpPercent <= 25
@@ -221,10 +224,12 @@ async function drainOverlayQueue(): Promise<void> {
 
       const sig = buildSignature(job);
       if (sig === lastRenderedSignature) continue;
-      lastRenderedSignature = sig;
 
       await deleteExistingOverlays();
-      if (sig === "EMPTY") continue;
+      if (sig === "EMPTY") {
+        lastRenderedSignature = sig;
+        continue;
+      }
 
       const dpi = await OBR.scene.grid.getDpi();
       const tokenById = new Map(job.tokens.map((t) => [t.id, t]));
@@ -281,8 +286,10 @@ async function drainOverlayQueue(): Promise<void> {
       if (itemsToAdd.length > 0) {
         await OBR.scene.local.addItems(itemsToAdd);
       }
+      lastRenderedSignature = sig;
     }
   } catch (err) {
+    lastRenderedSignature = "";
     console.warn("[PF2e Flow] Local battle overlay sync error:", err);
   } finally {
     isDraining = false;
