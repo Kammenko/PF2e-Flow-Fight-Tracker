@@ -423,6 +423,7 @@ export interface MonsterTemplate {
 
 export interface PlannedMonsterSlot {
   id: string;
+  externalId?: string;
   templateId: string;
   displayName: string;
   countIndex?: number;
@@ -456,6 +457,7 @@ export interface BattleVisibilitySettings {
 
 export interface BattleCombatant {
   id: string;
+  externalId?: string;
   side: "pc" | "npc";
   name: string;
   characterKey?: string;
@@ -517,6 +519,50 @@ export interface PlayerBattleSnapshot {
   playerMonsterHp?: PlayerHpVisibility;
   combatants: PlayerBattleCombatantView[];
   updatedAt: number;
+}
+
+export interface HubCombatantInput {
+  externalId?: string;
+  id?: string;
+  side?: "pc" | "npc";
+  name: string;
+  characterKey?: string;
+  monsterTemplateId?: string;
+  linkedTokenId?: string;
+  initiative?: number | null;
+  initiativeBonus?: number;
+  ac?: number;
+  maxHp?: number;
+  currentHp?: number;
+  fortitude?: number;
+  reflex?: number;
+  will?: number;
+  conditions?: Array<string | ConditionEntry>;
+  isHidden?: boolean;
+  isDefeated?: boolean;
+}
+
+export interface HubSyncBattlePayload {
+  name?: string;
+  round?: number;
+  activeTurnIndex?: number;
+  activeTurnExternalId?: string;
+  activeTurnName?: string;
+  combatants: HubCombatantInput[];
+}
+
+export interface HubUpdateCombatantPayload {
+  externalId?: string;
+  id?: string;
+  linkedTokenId?: string;
+  name?: string;
+  initiative?: number | null;
+  ac?: number;
+  maxHp?: number;
+  currentHp?: number;
+  conditions?: Array<string | ConditionEntry>;
+  isHidden?: boolean;
+  isDefeated?: boolean;
 }
 
 export interface CampaignBackupDocument {

@@ -62,6 +62,7 @@ export function createBattleFromEncounter(params: {
     const maxHp = tpl?.maxHp ?? 15;
     combatants.push({
       id: `npc-${slot.id}-${crypto.randomUUID().slice(0, 6)}`,
+      externalId: slot.externalId,
       side: "npc",
       name: slot.displayName || tpl?.name || "Monster",
       monsterTemplateId: slot.templateId,

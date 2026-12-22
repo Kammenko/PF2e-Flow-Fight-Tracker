@@ -107,6 +107,11 @@ import {
   sortCombatantsByInitiative,
 } from "./features/battle/battleEngine";
 import { getBestiaryTemplates } from "./features/battle/monsterCatalog";
+import { parseEncounterImport } from "./features/battle/encounterImport";
+import {
+  applyHubSyncBattleState,
+  applyHubUpdateCombatant,
+} from "./features/battle/hubSyncEngine";
 import {
   setTokenVisibility,
   spawnOrRevealEncounterTokens,
@@ -1894,9 +1899,119 @@ export function App() {
         case "APPLY_DAMAGE_TO_TARGET":
           handleApplyOutcomeToBattle(cmd);
           break;
+        case "HUB_PING": {
+          setUndoToast(
+            `Hub Sync connected${cmd.source ? ` (${cmd.source})` : ""}!`
+          );
+          pushAllBridgeChunks();
+          break;
+        }
+        case "HUB_IMPORT_ENCOUNTER": {
+          try {
+            const raw =
+              typeof cmd.rawText === "string"
+                ? cmd.rawText
+                : JSON.stringify(cmd.payload ?? {});
+            const parsed = parseEncounterImport(raw, allMonsterTemplates);
+            for (const tpl of parsed.newTemplates) {
+              handleSaveTemplate(tpl);
+            }
+            handleSaveEncounter(parsed.encounter);
+            setUndoToast(
+              `Imported "${parsed.encounter.name}" from Hub (${parsed.encounter.slots.length} monsters).`
+            );
+            if (cmd.autoStart) {
+              void handleStartEncounter(parsed.encounter, {
+                spawnPlannedUnplaced: cmd.spawnPlannedUnplaced !== false,
+              });
+            }
+          } catch (err) {
+            setUndoToast(
+              `Hub import error: ${err instanceof Error ? err.message : "Invalid payload"}`
+            );
+          }
+          break;
+        }
+        case "HUB_SYNC_BATTLE_STATE": {
+          const prevBattle = latestRef.current.activeBattle;
+          const nextBattle = applyHubSyncBattleState(
+            prevBattle,
+            cmd.payload,
+            latestRef.current.activeSessionId
+          );
+          // Sync OBR token visibility if any linked token's hidden state changed
+          const prevHiddenById = new Map(
+            (prevBattle?.combatants ?? []).map((c) => [c.id, c.isHiddenFromPlayers])
+          );
+          for (const c of nextBattle.combatants) {
+            if (
+              c.linkedTokenId &&
+              prevHiddenById.get(c.id) !== c.isHiddenFromPlayers
+            ) {
+              void setTokenVisibility(c.linkedTokenId, !c.isHiddenFromPlayers);
+            }
+          }
+          persistAndSyncBattle(nextBattle);
+          const turnActor = nextBattle.combatants[nextBattle.activeTurnIndex];
+          setActiveNpcCombatantId(
+            turnActor?.side === "npc" ? turnActor.id : null
+          );
+          break;
+        }
+        case "HUB_UPDATE_COMBATANT": {
+          const cur = latestRef.current.activeBattle;
+          if (!cur) break;
+          const nextBattle = applyHubUpdateCombatant(cur, cmd.patch);
+          if (nextBattle === cur) break;
+          const prevHiddenById = new Map(
+            cur.combatants.map((c) => [c.id, c.isHiddenFromPlayers])
+          );
+          for (const c of nextBattle.combatants) {
+            if (
+              c.linkedTokenId &&
+              prevHiddenById.get(c.id) !== c.isHiddenFromPlayers
+            ) {
+              void setTokenVisibility(c.linkedTokenId, !c.isHiddenFromPlayers);
+            }
+          }
+          persistAndSyncBattle(nextBattle);
+          break;
+        }
+        case "HUB_SET_TURN": {
+          const cur = latestRef.current.activeBattle;
+          if (!cur || cur.combatants.length === 0) break;
+          const normName = cmd.name?.trim().toLowerCase();
+          const idx = cur.combatants.findIndex(
+            (c) =>
+              (cmd.combatantId && c.id === cmd.combatantId) ||
+              (cmd.externalId && c.externalId === cmd.externalId) ||
+              (normName && c.name.trim().toLowerCase() === normName)
+          );
+          if (idx < 0) break;
+          const nextBattle: ActiveBattleState = {
+            ...cur,
+            activeTurnIndex: idx,
+            round: typeof cmd.round === "number" && cmd.round >= 1 ? cmd.round : cur.round,
+            updatedAt: Date.now(),
+          };
+          const started = nextBattle.combatants[idx];
+          const ecoKey =
+            started.side === "pc" && started.characterKey
+              ? started.characterKey
+              : `npc:${started.id}`;
+          setTurnEconomyByChar((prev) => ({
+            ...prev,
+            [ecoKey]: createFreshTurnEconomy(),
+          }));
+          setActiveNpcCombatantId(started.side === "npc" ? started.id : null);
+          persistAndSyncBattle(nextBattle);
+          break;
+        }
       }
     },
     [
+      allMonsterTemplates,
+      pushAllBridgeChunks,
       handleStartEncounter,
       persistAndSyncBattle,
       handleEndBattle,
@@ -1973,12 +2088,16 @@ export function App() {
     });
   }, [activeSessionId, activeFightSession]);
 
+  const effectiveBridgeSecret = useMemo(() => {
+    void consoleSecretVersion;
+    return getOrCreateRoomGmSecret(effectiveBridgeRoomId);
+  }, [effectiveBridgeRoomId, consoleSecretVersion]);
+
   const handleOpenBattleConsole = useCallback(() => {
-    const secret = getOrCreateRoomGmSecret(effectiveBridgeRoomId);
     const base = `${window.location.origin}${window.location.pathname}`;
-    const url = buildBattleConsoleUrl(base, effectiveBridgeRoomId, secret);
+    const url = buildBattleConsoleUrl(base, effectiveBridgeRoomId, effectiveBridgeSecret);
     window.open(url, "_blank", "noopener");
-  }, [effectiveBridgeRoomId]);
+  }, [effectiveBridgeRoomId, effectiveBridgeSecret]);
 
   const handleRotateConsoleKey = useCallback(() => {
     rotateRoomGmSecret(effectiveBridgeRoomId);
@@ -2227,6 +2346,16 @@ export function App() {
             onRotateConsoleKey={
               isGm && isBattleRealtimeConfigured()
                 ? handleRotateConsoleKey
+                : undefined
+            }
+            hubRoomId={
+              isGm && isBattleRealtimeConfigured()
+                ? effectiveBridgeRoomId
+                : undefined
+            }
+            hubSecret={
+              isGm && isBattleRealtimeConfigured()
+                ? effectiveBridgeSecret
                 : undefined
             }
           />

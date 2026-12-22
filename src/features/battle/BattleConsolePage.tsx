@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   Film,
+  Plug,
   RefreshCw,
   ShieldAlert,
   Swords,
@@ -58,6 +59,7 @@ import {
 import { getBestiaryTemplates } from "./monsterCatalog";
 import { BattleTrackerPanel } from "./BattleTrackerPanel";
 import { EncounterPlannerPanel } from "./EncounterPlannerPanel";
+import { HubSyncDrawer } from "./HubSyncDrawer";
 import { MonsterLibraryPanel } from "./MonsterLibraryPanel";
 import { normalizeConditions } from "../combat/conditions";
 import { applyBattleOutcomeToCombatants } from "../../core/reviewFixHelpers";
@@ -105,6 +107,7 @@ export function BattleConsolePage() {
   const [activeNpcCombatantId, setActiveNpcCombatantId] = useState<string | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<TokenRef | null>(null);
   const [selectedEncounterId, setSelectedEncounterId] = useState<string>("");
+  const [hubDrawerOpen, setHubDrawerOpen] = useState(false);
 
   // Standalone between-session Cloud Sync state
   const [campaignCode, setCampaignCode] = useState<string>(() => loadSavedCampaignCode());
@@ -534,18 +537,28 @@ export function BattleConsolePage() {
           )}
 
           {isTethered ? (
-            <button
-              type="button"
-              className={`console-status-pill ${
-                obrConnected ? "console-status-ok" : "console-status-wait"
-              }`}
-              onClick={() => clientRef.current?.sendHello()}
-              title="Click to re-sync with your Owlbear Rodeo extension tab"
-            >
-              {obrConnected ? <Wifi size={12} /> : <WifiOff size={12} />}
-              {obrConnected ? "Connected to OBR" : "Waiting for OBR…"}
-              {!obrConnected && <RefreshCw size={10} />}
-            </button>
+            <>
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => setHubDrawerOpen(true)}
+                title="View Campaign Hub webhook endpoint & pairing credentials"
+              >
+                <Plug size={11} /> Hub Sync
+              </button>
+              <button
+                type="button"
+                className={`console-status-pill ${
+                  obrConnected ? "console-status-ok" : "console-status-wait"
+                }`}
+                onClick={() => clientRef.current?.sendHello()}
+                title="Click to re-sync with your Owlbear Rodeo extension tab"
+              >
+                {obrConnected ? <Wifi size={12} /> : <WifiOff size={12} />}
+                {obrConnected ? "Connected to OBR" : "Waiting for OBR…"}
+                {!obrConnected && <RefreshCw size={10} />}
+              </button>
+            </>
           ) : (
             isCloudSyncConfigured() && (
               <div className="btn-row">
@@ -852,6 +865,7 @@ export function BattleConsolePage() {
               catalogVersion={catalogVersion}
               selectedEncounterId={selectedEncounterId}
               onSelectEncounter={setSelectedEncounterId}
+              onSaveTemplate={handleSaveTemplate}
               onSaveEncounter={handleSaveEncounter}
               onDeleteEncounter={handleDeleteEncounter}
               onStartEncounter={handleStartEncounter}
@@ -921,6 +935,14 @@ export function BattleConsolePage() {
             catalogVersion={catalogVersion}
           />
         </main>
+      )}
+
+      {hubDrawerOpen && locInfo.roomId && locInfo.secret && (
+        <HubSyncDrawer
+          roomId={locInfo.roomId}
+          secret={locInfo.secret}
+          onClose={() => setHubDrawerOpen(false)}
+        />
       )}
     </div>
   );

@@ -8,6 +8,8 @@ import {
   Link2,
   Crosshair,
   Sparkles,
+  Upload,
+  Download,
 } from "lucide-react";
 import type {
   CharacterSheet,
@@ -17,6 +19,7 @@ import type {
   TokenRef,
 } from "../../core/types";
 import { computeEncounterThreat } from "./battleEngine";
+import { exportEncounterToJson, parseEncounterImport } from "./encounterImport";
 import { getBestiaryTemplates } from "./monsterCatalog";
 import { startPinSpotMode } from "./tokenSpawner";
 
@@ -29,6 +32,7 @@ interface EncounterPlannerPanelProps {
   catalogVersion?: number;
   selectedEncounterId?: string;
   onSelectEncounter?: (id: string) => void;
+  onSaveTemplate?: (tpl: MonsterTemplate) => void;
   onSaveEncounter: (encounter: PlannedEncounter) => void;
   onDeleteEncounter: (id: string) => void;
   onStartEncounter: (
@@ -47,6 +51,7 @@ export function EncounterPlannerPanel({
   catalogVersion = 0,
   selectedEncounterId,
   onSelectEncounter,
+  onSaveTemplate,
   onSaveEncounter,
   onDeleteEncounter,
   onStartEncounter,
@@ -58,6 +63,10 @@ export function EncounterPlannerPanel({
   const [pinningSlotId, setPinningSlotId] = useState<string | null>(null);
   const [quickAddTemplateId, setQuickAddTemplateId] = useState<string>("");
   const [isStarting, setIsStarting] = useState(false);
+  const [showImport, setShowImport] = useState(false);
+  const [importText, setImportText] = useState("");
+  const [importError, setImportError] = useState<string | null>(null);
+  const [importWarnings, setImportWarnings] = useState<string[]>([]);
   const pinCleanupRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
@@ -215,6 +224,53 @@ export function EncounterPlannerPanel({
     await handleLaunchEncounter(selectedEncounter, spawnPlannedUnplaced);
   };
 
+  const handleRunImport = (raw: string) => {
+    setImportError(null);
+    setImportWarnings([]);
+    try {
+      const result = parseEncounterImport(raw, allTemplates);
+      for (const tpl of result.newTemplates) {
+        onSaveTemplate?.(tpl);
+      }
+      onSaveEncounter(result.encounter);
+      selectEnc(result.encounter.id);
+      setImportWarnings(result.warnings);
+      setImportText("");
+      if (result.warnings.length === 0) {
+        setShowImport(false);
+      }
+    } catch (err) {
+      setImportError(
+        err instanceof Error ? err.message : "Failed to parse encounter."
+      );
+    }
+  };
+
+  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const text = await file.text();
+    handleRunImport(text);
+  };
+
+  const handleExportEncounter = () => {
+    if (!selectedEncounter) return;
+    const json = exportEncounterToJson(selectedEncounter, allTemplates);
+    const blob = new Blob([json], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const slug =
+      selectedEncounter.name
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "-")
+        .replace(/^-+|-+$/g, "") || "encounter";
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `${slug}.encounter.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   return (
     <div className="panel-stack">
       <section className="card">
@@ -222,14 +278,77 @@ export function EncounterPlannerPanel({
           <h3 className="card-title">
             <Sparkles size={14} /> Planned Fights
           </h3>
-          <button
-            type="button"
-            className="btn btn-primary btn-xs"
-            onClick={handleCreateEncounter}
-          >
-            <Plus size={11} /> New Fight
-          </button>
+          <div className="btn-row">
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => {
+                setShowImport((v) => !v);
+                setImportError(null);
+              }}
+              title="Import encounter from JSON or paste a monster list (e.g. 3x Goblin Warrior)"
+            >
+              <Upload size={11} /> Import
+            </button>
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              onClick={handleCreateEncounter}
+            >
+              <Plus size={11} /> New Fight
+            </button>
+          </div>
         </div>
+
+        {showImport && (
+          <div className="stack-xs" style={{ marginBottom: 8 }}>
+            <div className="row-sub">
+              Paste <code>pf2e-flow-encounter/v1</code> JSON (or Hub JSON), OR a
+              plain-text list like:
+              <br />
+              <code>Crypt Ambush</code> · <code>3x Goblin Warrior, 1x Goblin Pyro</code>
+            </div>
+            <textarea
+              className="textarea input-xs"
+              rows={4}
+              placeholder={"Crypt Ambush\n3x Goblin Warrior\n1x Goblin Pyro"}
+              value={importText}
+              onChange={(e) => setImportText(e.target.value)}
+            />
+            <div className="btn-row" style={{ flexWrap: "wrap", gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                disabled={!importText.trim()}
+                onClick={() => handleRunImport(importText)}
+              >
+                Import Pasted Encounter
+              </button>
+              <label className="btn btn-secondary btn-xs" style={{ cursor: "pointer" }}>
+                <Upload size={11} /> Upload .json
+                <input
+                  type="file"
+                  accept=".json,application/json,text/plain"
+                  style={{ display: "none" }}
+                  onChange={(e) => void handleImportFile(e)}
+                />
+              </label>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={() => setShowImport(false)}
+              >
+                Close
+              </button>
+            </div>
+            {importError && <div className="alert alert-error">{importError}</div>}
+            {importWarnings.length > 0 && (
+              <div className="alert alert-success">
+                Imported! Notes: {importWarnings.join(" ")}
+              </div>
+            )}
+          </div>
+        )}
 
         {encounters.length === 0 ? (
           <div className="empty-state-inline">
@@ -291,18 +410,28 @@ export function EncounterPlannerPanel({
         <section className="card">
           <div className="card-header">
             <h3 className="card-title">Encounter Builder</h3>
-            {threat && (
-              <span
-                className={`badge ${
-                  threat.label === "Severe" || threat.label === "Extreme"
-                    ? "badge-warn"
-                    : "badge-ok"
-                }`}
-                title={`Based on avg party level ${avgPartyLevel}`}
+            <div className="btn-row">
+              {threat && (
+                <span
+                  className={`badge ${
+                    threat.label === "Severe" || threat.label === "Extreme"
+                      ? "badge-warn"
+                      : "badge-ok"
+                  }`}
+                  title={`Based on avg party level ${avgPartyLevel}`}
+                >
+                  {threat.label} · {threat.xp} XP
+                </span>
+              )}
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={handleExportEncounter}
+                title="Export this encounter (with bundled custom monsters) as JSON"
               >
-                {threat.label} · {threat.xp} XP
-              </span>
-            )}
+                <Download size={11} /> Export
+              </button>
+            </div>
           </div>
 
           <div className="stack-xs">

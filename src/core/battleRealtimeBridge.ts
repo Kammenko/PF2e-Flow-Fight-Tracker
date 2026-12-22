@@ -4,6 +4,8 @@ import type {
   ActiveBattleState,
   CharacterSheet,
   CombatEvent,
+  HubSyncBattlePayload,
+  HubUpdateCombatantPayload,
   MonsterTemplate,
   PlannedEncounter,
   SaveRequestPayload,
@@ -155,7 +157,24 @@ export type ConsoleCommand =
   | { type: "RESOLVE_SAVE"; request: SaveRequestPayload; outcomes: SaveTargetOutcome[] }
   | { type: "DISMISS_SAVE"; requestId: string }
   | { type: "ARM_AOE_ON_MAP"; config: ActiveAoeConfig }
-  | { type: "APPLY_DAMAGE_TO_TARGET"; tokenId?: string; targetName?: string; damage?: number; conditions?: string[] };
+  | { type: "APPLY_DAMAGE_TO_TARGET"; tokenId?: string; targetName?: string; damage?: number; conditions?: string[] }
+  | { type: "HUB_PING"; source?: string }
+  | {
+      type: "HUB_IMPORT_ENCOUNTER";
+      rawText?: string;
+      payload?: unknown;
+      autoStart?: boolean;
+      spawnPlannedUnplaced?: boolean;
+    }
+  | { type: "HUB_SYNC_BATTLE_STATE"; payload: HubSyncBattlePayload }
+  | { type: "HUB_UPDATE_COMBATANT"; patch: HubUpdateCombatantPayload }
+  | {
+      type: "HUB_SET_TURN";
+      externalId?: string;
+      combatantId?: string;
+      name?: string;
+      round?: number;
+    };
 
 export interface BridgeHostHandle {
   pushBattle: (payload: BridgeBattlePayload) => void;

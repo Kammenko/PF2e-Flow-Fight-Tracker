@@ -13,6 +13,7 @@ import {
   Trash2,
   KeyRound,
   Square,
+  Plug,
 } from "lucide-react";
 import type {
   ActiveBattleState,
@@ -29,6 +30,7 @@ import { formatCondition, parseConditionString } from "../combat/conditions";
 import { getBestiaryTemplates } from "./monsterCatalog";
 import { MonsterLibraryPanel } from "./MonsterLibraryPanel";
 import { EncounterPlannerPanel } from "./EncounterPlannerPanel";
+import { HubSyncDrawer } from "./HubSyncDrawer";
 
 type BattleSubTab = "live" | "planner" | "library";
 
@@ -62,6 +64,8 @@ interface BattleTrackerPanelProps {
   onAddMonsterToLiveBattle: (tpl: MonsterTemplate) => void;
   onOpenBattleConsole?: () => void;
   onRotateConsoleKey?: () => void;
+  hubRoomId?: string;
+  hubSecret?: string;
   isConsoleMode?: boolean;
 }
 
@@ -100,6 +104,8 @@ export function BattleTrackerPanel({
   onAddMonsterToLiveBattle,
   onOpenBattleConsole,
   onRotateConsoleKey,
+  hubRoomId,
+  hubSecret,
   isConsoleMode = false,
 }: BattleTrackerPanelProps) {
   const [subTab, setSubTab] = useState<BattleSubTab>(
@@ -109,6 +115,7 @@ export function BattleTrackerPanel({
   const [quickMonsterId, setQuickMonsterId] = useState<string>("");
   const [editingCondId, setEditingCondId] = useState<string | null>(null);
   const [quickCondText, setQuickCondText] = useState<string>("");
+  const [hubDrawerOpen, setHubDrawerOpen] = useState(false);
 
   const allTemplates = useMemo(() => {
     void catalogVersion;
@@ -721,16 +728,28 @@ export function BattleTrackerPanel({
           </button>
         </div>
 
-        {onOpenBattleConsole && (
+        {(onOpenBattleConsole || (hubRoomId && hubSecret)) && (
           <div className="btn-row">
-            <button
-              type="button"
-              className="btn btn-primary btn-xs"
-              onClick={onOpenBattleConsole}
-              title="Open full-screen GM Battle Console in a connected browser tab"
-            >
-              Console <ExternalLink size={11} />
-            </button>
+            {hubRoomId && hubSecret && (
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => setHubDrawerOpen(true)}
+                title="Connect your external Django/React Campaign Hub in real time"
+              >
+                <Plug size={11} /> Hub
+              </button>
+            )}
+            {onOpenBattleConsole && (
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                onClick={onOpenBattleConsole}
+                title="Open full-screen GM Battle Console in a connected browser tab"
+              >
+                Console <ExternalLink size={11} />
+              </button>
+            )}
             {onRotateConsoleKey && (
               <button
                 type="button"
@@ -757,6 +776,7 @@ export function BattleTrackerPanel({
           catalogVersion={catalogVersion}
           selectedEncounterId={selectedEncId}
           onSelectEncounter={setSelectedEncId}
+          onSaveTemplate={onSaveTemplate}
           onSaveEncounter={onSaveEncounter}
           onDeleteEncounter={onDeleteEncounter}
           onStartEncounter={handleStartAndSwitch}
@@ -812,6 +832,15 @@ export function BattleTrackerPanel({
               updatedAt: Date.now(),
             });
           }}
+        />
+      )}
+
+      {hubDrawerOpen && hubRoomId && hubSecret && (
+        <HubSyncDrawer
+          roomId={hubRoomId}
+          secret={hubSecret}
+          onRotateSecret={onRotateConsoleKey}
+          onClose={() => setHubDrawerOpen(false)}
         />
       )}
     </div>

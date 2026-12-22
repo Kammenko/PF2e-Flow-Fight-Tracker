@@ -16,7 +16,7 @@ https://kammenko.github.io/PF2e-Flow-Fight-Tracker/manifest.json
 - **Zero OBR Room Metadata:** Character sheets, visual profiles, custom spell metadata, monster templates, planned encounters, active battles, GM player assignments, pending saves, and named fight sessions live locally in **IndexedDB** (`pf2e-flow-fight-tracker`, `DB_VERSION = 5`, with automatic `localStorage` fallback).
 - **Real-Time Broadcast Sync:** All Player ↔ GM handoffs (`SAVE_REQUESTED`, `SAVE_RESOLVED`, `COMBAT_EVENT`, `CAST_FLASH`, `PLAYER_SHEET_ASSIGNED`, `SHEET_SYNC_REQUEST`, `PC_VITALS_PATCH`, `BATTLE_SYNC`, `BATTLE_SYNC_REQUEST`) travel over `OBR.broadcast`.
 - **GM-Managed Roster, Scoped Player View:** The GM connects players to their sheets, companions, and map tokens centrally; players only see their own assigned character(s) and pets/companions—plus privacy-filtered initiative/status when shared by the GM.
-- **Optional Cloud Backing (Supabase):** Supports optional GM campaign Cloud Sync (`save_campaign` / `get_campaign` RPCs), shared AoN PF2e Spell, Combat Action & Bestiary catalog sync (`pf2e_spells`, `pf2e_combat_actions`, `pf2e_monsters`), live secret-scoped Supabase Realtime Broadcast for the **Full-Screen GM Battle Console**, and anonymous in-app feedback submission (`submit-feedback` Edge Function → GitHub Issues) with zero secrets exposed in the browser.
+- **Optional Cloud Backing (Supabase):** Supports optional GM campaign Cloud Sync (`save_campaign` / `get_campaign` RPCs), shared AoN PF2e Spell, Combat Action & Bestiary catalog sync (`pf2e_spells`, `pf2e_combat_actions`, `pf2e_monsters`), live secret-scoped Supabase Realtime Broadcast for the **Full-Screen GM Battle Console** & **2-Way Campaign Hub Sync** (`hub-sync` Edge Function), and anonymous in-app feedback submission (`submit-feedback` Edge Function → GitHub Issues) with zero secrets exposed in the browser.
 
 ---
 
@@ -29,7 +29,8 @@ https://kammenko.github.io/PF2e-Flow-Fight-Tracker/manifest.json
 
 ### 1.5 GM Battle Console, Monster Library & Encounter Planner (`Battle` Tab & Full-Screen `?view=battle`)
 - **Reusable Monster Library (`MonsterLibraryPanel.tsx`):** Searchable PF2e Bestiary backed by Supabase `public.pf2e_monsters` (12 seeded starter creatures + built-in offline fallback), Quick Statblock Builder, and **Foundry VTT / PF2e Monster Tool JSON** importer.
-- **Pre-Planned Fights (`EncounterPlannerPanel.tsx`):** Build named encounters with PF2e Threat XP badges (`Trivial` → `Extreme`), capture existing hidden/visible map tokens, pin planned `(x, y)` spots on the map, or leave monsters unplaced.
+- **Pre-Planned Fights & Encounter Import/Export (`EncounterPlannerPanel.tsx`):** Build named encounters with PF2e Threat XP badges (`Trivial` → `Extreme`), capture existing hidden/visible map tokens, pin planned `(x, y)` spots on the map, or leave monsters unplaced. Import/export portable `pf2e-flow-encounter/v1` JSON (with bundled custom monsters) or paste plain-text lists (`3x Goblin Warrior, 1x Goblin Pyro`).
+- **Real-Time 2-Way Campaign Hub Sync (`HubSyncDrawer.tsx`, `hub-sync` Edge Function & [`docs/HUB_INTEGRATION.md`](docs/HUB_INTEGRATION.md)):** Connect an external Django/React Campaign Hub via `POST /functions/v1/hub-sync` + Supabase Realtime to push encounters, HP, conditions, turns, and hidden states straight into Owlbear Rodeo tokens, map overlays, and players—while receiving live OBR combat events and PC vitals back.
 - **1-Click "Start Fight":** Reveals hidden pre-linked tokens, optionally auto-spawns unplaced monsters with planned spots (or generates crisp SVG monogram tokens when no image URL is set), creates a linked `FightSession`, and launches immediately—even with zero tokens placed on the map yet.
 - **GM Piloting NPCs & Visibility Controls:** Play any NPC's turn directly in `Combat` (full 3-action pips, Agile MAP, Strikes, Spells, AoE aiming, Monster Defenses & clickable Special Abilities, and 1-click **Apply to Target**). Live GM toggles control Player Initiative visibility, Player Monster HP mode (`Hidden` / `Status Bar` / `Exact`), per-monster Hide/Reveal, and client-local `OBR.scene.local` map overlays (active-turn ring, HP bar, condition pills).
 - **Full-Screen Connected Browser Tab (`?view=battle`):** 3-column desktop GM Battle Console synced live two-way with Owlbear Rodeo over a secret-scoped Supabase Realtime channel (`pf2e-battle:<room>:<secret>`), plus standalone between-session prep via Campaign Code Cloud Sync.
@@ -88,7 +89,7 @@ https://kammenko.github.io/PF2e-Flow-Fight-Tracker/manifest.json
 - Per-target **`Crit Pass` / `Pass` / `Fail` / `Crit Fail`** buttons auto-calculate basic save damage (`0×`, `½×`, `1×`, `2×`) with optional damage override and condition input (e.g., `Frightened 2`, `Prone`).
 
 ### 8. Named Fight Sessions, Campaign Backup, Cloud Sync & Flow Export (`Combat`, `Party`, `Flow`)
-- **Named Fight Sessions (`FightSession`):** Combat logs are grouped into named fight sessions (e.g., `"Session 12 - Crypt Ambush"`) stored in IndexedDB (`DB_VERSION = 4`), while Party Roster, Visual Profiles, Player Assignments, and Custom Spell DB stay permanent at the campaign level.
+- **Named Fight Sessions (`FightSession`):** Combat logs are grouped into named fight sessions (e.g., `"Session 12 - Crypt Ambush"`) stored in IndexedDB (`DB_VERSION = 5`), while Party Roster, Visual Profiles, Player Assignments, Monster Library, Planned Encounters, and Custom Spell DB stay permanent at the campaign level.
 - **New Fight & Session Archive:** Click **New Fight** from the `Combat` or `Flow` tab to archive the current fight and start a fresh log without touching characters or spell slots. Switch between any archived fight in `Flow` to preview or export its Flow storyboard JSON (`schema: "pf2e-flow-storyboard/v1"`) with a **Highlights Only** filter and **Copy JSON** button.
 - **1-Click Campaign Backup / Restore (`Party` Tab):** Export a single `.json` backup containing roster, visual profiles, player assignments, custom spell DB, and all fight sessions—or restore one in a single click.
 - **Optional Supabase Cloud Sync (`src/core/cloudSync.ts`):** When `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` are configured, the GM `Party` tab unlocks **Push to Cloud**, **Pull from Cloud** (keyed by `OBR.room.id` or custom Campaign Code), and a 2-second debounced **Auto-Sync** toggle with a `Synced HH:MM` indicator. Gracefully hidden if env vars are omitted.
@@ -119,7 +120,7 @@ src/
     aonCatalogSync.ts                    # Supabase AoN spell/action catalog sync + offline PF2e feat action fallback
     cloudSync.ts                         # Optional Supabase client & save_campaign/get_campaign RPC wrappers
     constants.ts                         # Extension ID, broadcast channels, DB version, URLs & degree metadata
-    storage.ts                           # IndexedDB (v4) + localStorage fallback & campaign backup/restore
+    storage.ts                           # IndexedDB (v5) + localStorage fallback & campaign backup/restore
     types.ts                             # Shared domain types (Sheets, FightSessions, Events, Backups)
   features/
     aoe/
