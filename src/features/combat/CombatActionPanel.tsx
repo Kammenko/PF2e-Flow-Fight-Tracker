@@ -26,10 +26,12 @@ import { DEGREE_META } from "../../core/constants";
 import type {
   ActiveAoeConfig,
   AoeShape,
+  BattleCombatant,
   CharacterSheet,
   CombatEvent,
   DegreeOfSuccess,
   FightSession,
+  MonsterTemplate,
   PendingMovement,
   SaveRequestPayload,
   SaveType,
@@ -127,6 +129,18 @@ interface CombatActionPanelProps {
   undoLabel?: string;
   onUndo?: () => void;
   onOpenRestModal?: () => void;
+  monsterContext?: {
+    template: MonsterTemplate;
+    combatant: BattleCombatant;
+    onSpendAbilityUse?: (abilityKey: string) => void;
+  } | null;
+  onRemoteArmAoe?: (config: ActiveAoeConfig) => void;
+  onApplyOutcomeToBattle?: (params: {
+    tokenId?: string;
+    targetName?: string;
+    damage?: number;
+    conditions?: string[];
+  }) => void;
 }
 
 function tokenToFootprint(token: TokenRef): TokenFootprint {
@@ -182,6 +196,9 @@ export function CombatActionPanel({
   undoLabel,
   onUndo,
   onOpenRestModal,
+  monsterContext = null,
+  onRemoteArmAoe,
+  onApplyOutcomeToBattle,
 }: CombatActionPanelProps) {
   const [mode, setMode] = useState<ActionMode>("weapon");
 
@@ -192,6 +209,12 @@ export function CombatActionPanel({
   const [damageType, setDamageType] = useState<string>("fire");
   const [notes, setNotes] = useState<string>("");
   const [lastLoggedBanner, setLastLoggedBanner] = useState<string | null>(null);
+  const [pendingApplyOutcome, setPendingApplyOutcome] = useState<{
+    tokenId?: string;
+    targetName?: string;
+    damage?: number;
+    conditions?: string[];
+  } | null>(null);
   const [selectedTacticalId, setSelectedTacticalId] = useState<string | null>(null);
   const [selectedFeatKey, setSelectedFeatKey] = useState<string | null>(null);
   const [isReaction, setIsReaction] = useState<boolean>(false);
@@ -703,6 +726,19 @@ export function CombatActionPanel({
         validDamage !== undefined ? `, ${validDamage} ${resolvedDamageType}` : ""
       }${condBanner}${mapKeptNote})`
     );
+    if (
+      onApplyOutcomeToBattle &&
+      (validDamage !== undefined || (conditions && conditions.length > 0))
+    ) {
+      setPendingApplyOutcome({
+        tokenId: selectedTarget?.id,
+        targetName: selectedTarget?.name,
+        damage: validDamage,
+        conditions,
+      });
+    } else {
+      setPendingApplyOutcome(null);
+    }
     setDamageInput("");
     setNotes("");
     setIsReaction(false);
@@ -712,6 +748,11 @@ export function CombatActionPanel({
 
   const handleArmAoeTool = async () => {
     const config = buildCurrentAoeConfig();
+    if (!isObrAvailable && onRemoteArmAoe) {
+      onRemoteArmAoe(config);
+      setLastLoggedBanner(`Armed ${config.spellName} AoE on your OBR map!`);
+      return;
+    }
     await activateObrAoeTool(config);
   };
 
@@ -1302,9 +1343,115 @@ export function CombatActionPanel({
         </div>
       )}
 
+      {/* Monster Defenses & Clickable Special Abilities Strip (when GM pilots an NPC) */}
+      {monsterContext && (
+        <section className="card monster-context-card">
+          <div className="card-header">
+            <span className="row-title">
+              {monsterContext.combatant.name} · Lv {monsterContext.template.level}
+            </span>
+            <span className="pill">
+              AC {monsterContext.combatant.ac} · Fort +{monsterContext.template.fortitude} ·
+              Ref +{monsterContext.template.reflex} · Will +{monsterContext.template.will}
+            </span>
+          </div>
+          <div className="row-sub">
+            Speed {monsterContext.template.speed}
+            {monsterContext.template.immunities?.length
+              ? ` · Imm: ${monsterContext.template.immunities.join(", ")}`
+              : ""}
+            {monsterContext.template.resistances?.length
+              ? ` · Res: ${monsterContext.template.resistances.join(", ")}`
+              : ""}
+            {monsterContext.template.weaknesses?.length
+              ? ` · Weak: ${monsterContext.template.weaknesses.join(", ")}`
+              : ""}
+          </div>
+          {monsterContext.template.abilities &&
+            monsterContext.template.abilities.length > 0 && (
+              <div className="tactical-bar" style={{ marginTop: 4 }}>
+                {monsterContext.template.abilities.map((ab) => {
+                  const used =
+                    monsterContext.combatant.expendedAbilityUses?.[ab.name] ?? 0;
+                  const actIcon =
+                    ab.actions === "R"
+                      ? "↺"
+                      : ab.actions === "F"
+                      ? "◇"
+                      : ab.actions === "Passive"
+                      ? "●"
+                      : `${ab.actions ?? "1"}◆`;
+                  return (
+                    <button
+                      key={ab.name}
+                      type="button"
+                      className="tactical-chip"
+                      title={ab.description}
+                      onClick={() => {
+                        const isReact = ab.actions === "R";
+                        const cost =
+                          ab.actions === "Passive" || ab.actions === "F" || isReact
+                            ? 0
+                            : Number(ab.actions) || 1;
+                        onUpdateTurnEconomy((prev) => ({
+                          ...prev,
+                          actionsUsed: isReact
+                            ? prev.actionsUsed
+                            : spendActionPips(prev.actionsUsed, cost),
+                          reactionUsed: isReact ? true : prev.reactionUsed,
+                        }));
+                        monsterContext.onSpendAbilityUse?.(ab.name);
+                        const ev: CombatEvent = {
+                          id: crypto.randomUUID(),
+                          timestamp: Date.now(),
+                          kind: "tactical_action",
+                          actorCharacterKey: `npc:${monsterContext.combatant.id}`,
+                          actorName: monsterContext.combatant.name,
+                          actionName: ab.name,
+                          targetName: selectedTarget?.name,
+                          targetTokenId: selectedTarget?.id,
+                          notes: ab.description || undefined,
+                          isReaction: isReact || undefined,
+                          triggeredByEventId: isReact ? latestEventId : undefined,
+                          actorConditions: getEffectiveConditions(activeCharacter),
+                          isHighlight: isReact,
+                        };
+                        onLogCombatEvent(ev);
+                        setLastLoggedBanner(
+                          `${monsterContext.combatant.name} used ${ab.name} (${actIcon}).`
+                        );
+                      }}
+                    >
+                      {ab.name} ({actIcon}
+                      {used > 0 ? ` · ${used}×` : ""})
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+        </section>
+      )}
+
       {lastLoggedBanner && (
-        <div className="alert alert-success">
-          <CheckCircle2 size={14} /> <span>{lastLoggedBanner}</span>
+        <div className="alert alert-success" style={{ justifyContent: "space-between" }}>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <CheckCircle2 size={14} /> <span>{lastLoggedBanner}</span>
+          </span>
+          {pendingApplyOutcome && onApplyOutcomeToBattle && (
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              onClick={() => {
+                onApplyOutcomeToBattle(pendingApplyOutcome);
+                setPendingApplyOutcome(null);
+                setLastLoggedBanner(
+                  `Applied outcome to ${pendingApplyOutcome.targetName ?? "target"} in Battle Tracker.`
+                );
+              }}
+            >
+              Apply to Target
+            </button>
+          )}
         </div>
       )}
 
@@ -2088,6 +2235,14 @@ export function CombatActionPanel({
                   </button>
                 )}
               </>
+            ) : onRemoteArmAoe ? (
+              <button
+                type="button"
+                className="btn btn-primary btn-sm"
+                onClick={() => void handleArmAoeTool()}
+              >
+                <Crosshair size={14} /> Aim AoE on OBR Map ↗
+              </button>
             ) : (
               <button
                 type="button"

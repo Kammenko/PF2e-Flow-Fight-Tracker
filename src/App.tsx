@@ -7,6 +7,7 @@ import {
   Film,
   PawPrint,
   MessageSquarePlus,
+  Flame,
 } from "lucide-react";
 import { ICON_URL } from "./core/constants";
 import { createDefaultFightSession, localStore } from "./core/storage";
@@ -20,11 +21,16 @@ import {
   saveCampaignCode,
 } from "./core/cloudSync";
 import type {
+  ActiveBattleState,
+  BattleCombatant,
   CampaignBackupDocument,
   CharacterSheet,
   CombatEvent,
   FightSession,
+  MonsterTemplate,
   PendingMovement,
+  PlannedEncounter,
+  PlayerBattleSnapshot,
   PlayerSheetAssignment,
   SaveRequestPayload,
   SaveTargetOutcome,
@@ -42,11 +48,15 @@ import { syncAonCatalogFromSupabase } from "./core/aonCatalogSync";
 import { registerCombatContextMenu } from "./features/obr/contextMenu";
 import { registerMovementTracker } from "./features/obr/movementTracker";
 import {
+  broadcastBattleSync,
+  broadcastBattleSyncRequest,
   broadcastCombatEvent,
   broadcastPcVitalsPatch,
   broadcastPlayerSheetAssigned,
   broadcastSaveResolved,
   broadcastSheetSyncRequest,
+  subscribeBattleSync,
+  subscribeBattleSyncRequest,
   subscribeCastFlash,
   subscribeCombatEvent,
   subscribePcVitalsPatch,
@@ -57,6 +67,7 @@ import {
 } from "./features/obr/broadcast";
 import { useObrContext } from "./features/obr/useObrContext";
 import {
+  activateObrAoeTool,
   clearAllCastFlashes,
   registerAoeTool,
   renderCastFlash,
@@ -65,6 +76,7 @@ import {
 import {
   getEffectiveConditions,
   normalizeConditions,
+  parseConditionString,
 } from "./features/combat/conditions";
 import {
   createFreshTurnEconomy,
@@ -84,8 +96,36 @@ import { GmSaveQueue } from "./features/gm/GmSaveQueue";
 import { GmPartyPanel } from "./features/gm/GmPartyPanel";
 import { StoryboardPanel } from "./features/storyboard/StoryboardPanel";
 import { FeedbackDrawer } from "./features/feedback/FeedbackDrawer";
+import { BattleTrackerPanel } from "./features/battle/BattleTrackerPanel";
+import {
+  advanceBattleTurn,
+  buildPlayerBattleSnapshot,
+  createBattleFromEncounter,
+  monsterToCharacterSheet,
+  rollNpcInitiatives,
+  sortCombatantsByInitiative,
+} from "./features/battle/battleEngine";
+import { getBestiaryTemplates } from "./features/battle/monsterCatalog";
+import {
+  setTokenVisibility,
+  spawnOrRevealEncounterTokens,
+  spawnSingleCombatantToken,
+} from "./features/battle/tokenSpawner";
+import {
+  clearBattleOverlays,
+  syncBattleOverlays,
+} from "./features/battle/battleOverlays";
+import {
+  buildBattleConsoleUrl,
+  createObrBattleBridgeHost,
+  getOrCreateRoomGmSecret,
+  isBattleRealtimeConfigured,
+  rotateRoomGmSecret,
+  type BridgeHostHandle,
+  type ConsoleCommand,
+} from "./core/battleRealtimeBridge";
 
-type ActiveTab = "combat" | "sheet" | "party" | "gm" | "flow";
+type ActiveTab = "battle" | "combat" | "sheet" | "party" | "gm" | "flow";
 
 export function App() {
   const obr = useObrContext();
@@ -117,6 +157,16 @@ export function App() {
   const [undoStack, setUndoStack] = useState<UndoEntry[]>([]);
   const [undoToast, setUndoToast] = useState<string | null>(null);
   const [restModalOpen, setRestModalOpen] = useState<boolean>(false);
+
+  // GM Monster Library, Planned Encounters & Live Battle State
+  const [monsterTemplates, setMonsterTemplates] = useState<MonsterTemplate[]>([]);
+  const [plannedEncounters, setPlannedEncounters] = useState<PlannedEncounter[]>([]);
+  const [activeBattle, setActiveBattle] = useState<ActiveBattleState | null>(null);
+  const [playerBattleSnapshot, setPlayerBattleSnapshot] =
+    useState<PlayerBattleSnapshot | null>(null);
+  const [activeNpcCombatantId, setActiveNpcCombatantId] = useState<string | null>(null);
+  const [consoleSecretVersion, setConsoleSecretVersion] = useState<number>(0);
+  const bridgeHostRef = useRef<BridgeHostHandle | null>(null);
   const [aoePreview, setAoePreview] = useState<AoeLivePreviewState>({
     squaresCount: 0,
     caughtTargets: [],
@@ -146,6 +196,15 @@ export function App() {
     customSpells,
     fightSessions,
     activeSessionId,
+    monsterTemplates,
+    plannedEncounters,
+    activeBattle,
+    turnEconomyByChar,
+    activeNpcCombatantId,
+    pendingSaves,
+    sceneTokens: obr.sceneTokens,
+    gmSceneTokens: obr.gmSceneTokens,
+    selectedTarget,
   });
   latestRef.current = {
     characters,
@@ -154,6 +213,15 @@ export function App() {
     customSpells,
     fightSessions,
     activeSessionId,
+    monsterTemplates,
+    plannedEncounters,
+    activeBattle,
+    turnEconomyByChar,
+    activeNpcCombatantId,
+    pendingSaves,
+    sceneTokens: obr.sceneTokens,
+    gmSceneTokens: obr.gmSceneTokens,
+    selectedTarget,
   };
 
   // Default Campaign Code to OBR.room.id if user hasn't set one yet
@@ -188,6 +256,9 @@ export function App() {
         saves,
         loadedAssignments,
         loadedCustomSpells,
+        loadedMonsters,
+        loadedEncounters,
+        loadedBattle,
       ] = await Promise.all([
         localStore.loadCharacters(),
         localStore.loadVisualProfiles(),
@@ -196,11 +267,17 @@ export function App() {
         localStore.loadPendingSaves(),
         localStore.loadAssignments(),
         localStore.loadCustomSpells(),
+        localStore.loadMonsterTemplates(),
+        localStore.loadPlannedEncounters(),
+        localStore.loadActiveBattle(),
       ]);
       if (!mounted) return;
 
       hydrateCustomSpellDict(loadedCustomSpells);
       setCustomSpells(loadedCustomSpells);
+      setMonsterTemplates(loadedMonsters);
+      setPlannedEncounters(loadedEncounters);
+      setActiveBattle(loadedBattle);
       setSpellDbVersion((v) => v + 1);
       setCharacters(chars);
       if (chars.length > 0) {
@@ -236,12 +313,14 @@ export function App() {
       suppressNextAutoSyncRef.current = true;
       setHasHydrated(true);
 
-      // Pull live AoN spells & feat actions from Supabase (non-blocking)
-      void syncAonCatalogFromSupabase().then(({ spellsLoaded, actionsLoaded }) => {
-        if (mounted && (spellsLoaded > 0 || actionsLoaded > 0)) {
-          setSpellDbVersion((v) => v + 1);
+      // Pull live AoN spells, feat actions & bestiary monsters from Supabase (non-blocking)
+      void syncAonCatalogFromSupabase().then(
+        ({ spellsLoaded, actionsLoaded, monstersLoaded }) => {
+          if (mounted && (spellsLoaded > 0 || actionsLoaded > 0 || monstersLoaded > 0)) {
+            setSpellDbVersion((v) => v + 1);
+          }
         }
-      });
+      );
     }
     void hydrate();
     return () => {
@@ -474,6 +553,44 @@ export function App() {
         });
         return changed ? next : prev;
       });
+      // Keep active battle PC combatant vitals synced when a player edits HP/conditions
+      setActiveBattle((prevBattle) => {
+        if (!prevBattle || prevBattle.status !== "active") return prevBattle;
+        let touched = false;
+        const nextCombatants = prevBattle.combatants.map((c) => {
+          if (c.side !== "pc" || c.characterKey !== patch.characterKey) return c;
+          touched = true;
+          const nextHp =
+            patch.currentHp !== undefined ? patch.currentHp : c.currentHp;
+          return {
+            ...c,
+            currentHp: nextHp,
+            isDefeated: nextHp <= 0 && (patch.dying ?? 0) >= 4,
+            ...(patch.activeConditions !== undefined
+              ? { activeConditions: patch.activeConditions }
+              : {}),
+            ...(patch.persistentDamage !== undefined
+              ? { persistentDamage: patch.persistentDamage }
+              : {}),
+          };
+        });
+        if (!touched) return prevBattle;
+        const updated = { ...prevBattle, combatants: nextCombatants, updatedAt: Date.now() };
+        void localStore.saveActiveBattle(updated);
+        return updated;
+      });
+    });
+
+    const unsubBattleSync = subscribeBattleSync((snapshot) => {
+      if (!isGm) {
+        setPlayerBattleSnapshot(snapshot);
+      }
+    });
+
+    const unsubBattleSyncReq = subscribeBattleSyncRequest(() => {
+      if (!isGm) return;
+      const snap = buildPlayerBattleSnapshot(latestRef.current.activeBattle);
+      void broadcastBattleSync(snap);
     });
 
     if (!isGm) {
@@ -481,6 +598,7 @@ export function App() {
         playerId: obr.playerId,
         playerName: obr.playerName,
       });
+      void broadcastBattleSyncRequest({ playerId: obr.playerId });
     }
 
     return () => {
@@ -491,6 +609,8 @@ export function App() {
       unsubSheetAssigned();
       unsubSyncReq();
       unsubVitals();
+      unsubBattleSync();
+      unsubBattleSyncReq();
     };
   }, [
     obr.isReady,
@@ -512,6 +632,9 @@ export function App() {
       assignments: cur.assignments,
       customSpells: cur.customSpells,
       fightSessions: cur.fightSessions,
+      monsterTemplates: cur.monsterTemplates,
+      plannedEncounters: cur.plannedEncounters,
+      activeBattle: cur.activeBattle,
     };
   }, []);
 
@@ -544,6 +667,9 @@ export function App() {
       setFightSessions(sessionsToStore);
       setActiveSessionId(nextActiveId);
       localStore.setActiveSessionId(nextActiveId);
+      setMonsterTemplates(normalizedBackup.monsterTemplates ?? []);
+      setPlannedEncounters(normalizedBackup.plannedEncounters ?? []);
+      setActiveBattle(normalizedBackup.activeBattle ?? null);
     },
     []
   );
@@ -1018,25 +1144,6 @@ export function App() {
     []
   );
 
-  const activeTurnEconomyKey = activeCharacter?.characterKey ?? "default";
-  const activeTurnEconomy: TurnEconomyState = useMemo(
-    () => turnEconomyByChar[activeTurnEconomyKey] ?? createFreshTurnEconomy(),
-    [turnEconomyByChar, activeTurnEconomyKey]
-  );
-
-  const handleUpdateTurnEconomy = useCallback(
-    (updater: (prev: TurnEconomyState) => TurnEconomyState) => {
-      setTurnEconomyByChar((prev) => {
-        const current = prev[activeTurnEconomyKey] ?? createFreshTurnEconomy();
-        return {
-          ...prev,
-          [activeTurnEconomyKey]: updater(current),
-        };
-      });
-    },
-    [activeTurnEconomyKey]
-  );
-
   const handleUndo = useCallback(() => {
     const { entry, nextStack } = popUndoEntry(undoStack);
     if (!entry) return;
@@ -1219,6 +1326,571 @@ export function App() {
     );
   }, [resourcesMap, pushPlayerSheets]);
 
+  // ---------- GM Monster Library, Encounter Planner & Live Battle Handlers ----------
+  const allMonsterTemplates = useMemo(() => {
+    void spellDbVersion;
+    const map = new Map<string, MonsterTemplate>();
+    for (const m of getBestiaryTemplates()) map.set(m.id, m);
+    for (const m of monsterTemplates) map.set(m.id, m);
+    return Array.from(map.values());
+  }, [monsterTemplates, spellDbVersion]);
+
+  const persistAndSyncBattle = useCallback((nextBattle: ActiveBattleState | null) => {
+    setActiveBattle(nextBattle);
+    void localStore.saveActiveBattle(nextBattle);
+    void broadcastBattleSync(buildPlayerBattleSnapshot(nextBattle));
+  }, []);
+
+  const handleSaveTemplate = useCallback((tpl: MonsterTemplate) => {
+    setMonsterTemplates((prev) => {
+      const idx = prev.findIndex((m) => m.id === tpl.id);
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = tpl;
+        return copy;
+      }
+      return [...prev, tpl];
+    });
+    void localStore.saveMonsterTemplate(tpl);
+  }, []);
+
+  const handleDeleteTemplate = useCallback((id: string) => {
+    setMonsterTemplates((prev) => prev.filter((m) => m.id !== id));
+    void localStore.deleteMonsterTemplate(id);
+  }, []);
+
+  const handleSaveEncounter = useCallback((enc: PlannedEncounter) => {
+    setPlannedEncounters((prev) => {
+      const idx = prev.findIndex((e) => e.id === enc.id);
+      if (idx >= 0) {
+        const copy = [...prev];
+        copy[idx] = enc;
+        return copy;
+      }
+      return [enc, ...prev];
+    });
+    void localStore.savePlannedEncounter(enc);
+  }, []);
+
+  const handleDeleteEncounter = useCallback((id: string) => {
+    setPlannedEncounters((prev) => prev.filter((e) => e.id !== id));
+    void localStore.deletePlannedEncounter(id);
+  }, []);
+
+  const handleStartEncounter = useCallback(
+    async (enc: PlannedEncounter, opts: { spawnPlannedUnplaced: boolean }) => {
+      const freshSession = createDefaultFightSession(enc.name, [], enc.setting);
+      setFightSessions((prev) => [freshSession, ...prev]);
+      setActiveSessionId(freshSession.id);
+      localStore.setActiveSessionId(freshSession.id);
+      void localStore.saveFightSession(freshSession);
+
+      const initialBattle = createBattleFromEncounter({
+        encounter: enc,
+        templates: allMonsterTemplates,
+        pcs: latestRef.current.characters,
+        fightSessionId: freshSession.id,
+      });
+
+      const syncedBattle = await spawnOrRevealEncounterTokens(
+        initialBattle,
+        allMonsterTemplates,
+        { spawnPlannedUnplaced: opts.spawnPlannedUnplaced }
+      );
+
+      persistAndSyncBattle(syncedBattle);
+      const firstNpc = syncedBattle.combatants.find((c) => c.side === "npc");
+      setActiveNpcCombatantId(firstNpc?.id ?? null);
+      setUndoToast(`Started battle "${enc.name}" (${syncedBattle.combatants.length} combatants).`);
+    },
+    [allMonsterTemplates, persistAndSyncBattle]
+  );
+
+  const handleEndBattle = useCallback(() => {
+    if (!latestRef.current.activeBattle) return;
+    const ended: ActiveBattleState = {
+      ...latestRef.current.activeBattle,
+      status: "ended",
+      updatedAt: Date.now(),
+    };
+    persistAndSyncBattle(ended);
+    setActiveNpcCombatantId(null);
+    void clearBattleOverlays();
+  }, [persistAndSyncBattle]);
+
+  const handleAdvanceTurn = useCallback(
+    (delta: 1 | -1) => {
+      const cur = latestRef.current.activeBattle;
+      if (!cur || cur.status !== "active") return;
+      const res = advanceBattleTurn(cur, delta);
+      persistAndSyncBattle(res.battle);
+
+      if (res.startedCombatant) {
+        const key =
+          res.startedCombatant.side === "npc"
+            ? `npc:${res.startedCombatant.id}`
+            : res.startedCombatant.characterKey ?? "default";
+        setTurnEconomyByChar((prev) => ({
+          ...prev,
+          [key]: createFreshTurnEconomy(),
+        }));
+        if (res.startedCombatant.side === "npc") {
+          setActiveNpcCombatantId(res.startedCombatant.id);
+        }
+      }
+
+      if (res.persistentDamageDue.length > 0 && res.endedCombatant) {
+        const list = res.persistentDamageDue
+          .map((p) => `${p.formula} ${p.damageType} (DC ${p.flatCheckDc})`)
+          .join(", ");
+        setUndoToast(`Persistent dmg due for ${res.endedCombatant.name}: ${list}`);
+      }
+    },
+    [persistAndSyncBattle]
+  );
+
+  const handleRollNpcInit = useCallback(() => {
+    const cur = latestRef.current.activeBattle;
+    if (!cur) return;
+    persistAndSyncBattle(rollNpcInitiatives(cur));
+  }, [persistAndSyncBattle]);
+
+  const handleSortInit = useCallback(() => {
+    const cur = latestRef.current.activeBattle;
+    if (!cur) return;
+    persistAndSyncBattle({
+      ...cur,
+      combatants: sortCombatantsByInitiative(cur.combatants),
+      activeTurnIndex: 0,
+      updatedAt: Date.now(),
+    });
+  }, [persistAndSyncBattle]);
+
+  const handleSpawnCombatantToken = useCallback(
+    async (combatant: BattleCombatant) => {
+      const tpl = combatant.monsterTemplateId
+        ? allMonsterTemplates.find((t) => t.id === combatant.monsterTemplateId)
+        : undefined;
+      const newTokenId = await spawnSingleCombatantToken(combatant, tpl);
+      if (!newTokenId || !latestRef.current.activeBattle) return;
+      const updated: ActiveBattleState = {
+        ...latestRef.current.activeBattle,
+        combatants: latestRef.current.activeBattle.combatants.map((c) =>
+          c.id === combatant.id ? { ...c, linkedTokenId: newTokenId } : c
+        ),
+        updatedAt: Date.now(),
+      };
+      persistAndSyncBattle(updated);
+    },
+    [allMonsterTemplates, persistAndSyncBattle]
+  );
+
+  const handleToggleCombatantHidden = useCallback(
+    async (combatantId: string) => {
+      const cur = latestRef.current.activeBattle;
+      if (!cur) return;
+      const target = cur.combatants.find((c) => c.id === combatantId);
+      if (!target) return;
+      const nextHidden = !target.isHiddenFromPlayers;
+      if (target.linkedTokenId) {
+        await setTokenVisibility(target.linkedTokenId, !nextHidden);
+      }
+      persistAndSyncBattle({
+        ...cur,
+        combatants: cur.combatants.map((c) =>
+          c.id === combatantId ? { ...c, isHiddenFromPlayers: nextHidden } : c
+        ),
+        updatedAt: Date.now(),
+      });
+    },
+    [persistAndSyncBattle]
+  );
+
+  const handleAddMonsterToLiveBattle = useCallback(
+    (tpl: MonsterTemplate) => {
+      const cur = latestRef.current.activeBattle;
+      if (!cur) return;
+      const sameCount = cur.combatants.filter(
+        (c) => c.monsterTemplateId === tpl.id
+      ).length;
+      const combatant: BattleCombatant = {
+        id: `npc-${crypto.randomUUID().slice(0, 8)}`,
+        side: "npc",
+        name: sameCount > 0 ? `${tpl.name} #${sameCount + 1}` : tpl.name,
+        monsterTemplateId: tpl.id,
+        tokenSnapshot: tpl.defaultToken,
+        initiative: null,
+        initiativeBonus: tpl.perception,
+        ac: tpl.ac,
+        maxHp: tpl.maxHp,
+        currentHp: tpl.maxHp,
+        fortitude: tpl.fortitude,
+        reflex: tpl.reflex,
+        will: tpl.will,
+        activeConditions: [],
+        persistentDamage: [],
+        isHiddenFromPlayers: false,
+        isDefeated: false,
+        expendedAbilityUses: {},
+      };
+      persistAndSyncBattle({
+        ...cur,
+        combatants: [...cur.combatants, combatant],
+        updatedAt: Date.now(),
+      });
+    },
+    [persistAndSyncBattle]
+  );
+
+  const handleApplyOutcomeToBattle = useCallback(
+    (params: {
+      tokenId?: string;
+      targetName?: string;
+      damage?: number;
+      conditions?: string[];
+    }) => {
+      const cur = latestRef.current.activeBattle;
+      if (!cur || cur.status !== "active") return;
+      let matchedName: string | null = null;
+      const nextCombatants = cur.combatants.map((c) => {
+        const matches =
+          (params.tokenId && c.linkedTokenId === params.tokenId) ||
+          (params.targetName &&
+            c.name.toLowerCase() === params.targetName.toLowerCase());
+        if (!matches) return c;
+        matchedName = c.name;
+        const nextHp =
+          params.damage !== undefined
+            ? Math.max(0, c.currentHp - params.damage)
+            : c.currentHp;
+        let nextConds = [...c.activeConditions];
+        for (const raw of params.conditions ?? []) {
+          const parsed = parseConditionString(raw);
+          if (!parsed) continue;
+          nextConds = nextConds.filter(
+            (x) => x.name.toLowerCase() !== parsed.name.toLowerCase()
+          );
+          nextConds.push(parsed);
+        }
+        return {
+          ...c,
+          currentHp: nextHp,
+          isDefeated: nextHp <= 0,
+          activeConditions: nextConds,
+        };
+      });
+      if (!matchedName) return;
+      persistAndSyncBattle({
+        ...cur,
+        combatants: nextCombatants,
+        updatedAt: Date.now(),
+      });
+      setUndoToast(`Applied outcome to ${matchedName} in Battle Tracker.`);
+    },
+    [persistAndSyncBattle]
+  );
+
+  // Active NPC piloting adapter for GM in Combat tab
+  const activeNpcCombatant = useMemo(() => {
+    if (!isGm || !activeBattle || activeBattle.status !== "active") return null;
+    if (!activeNpcCombatantId) return null;
+    return (
+      activeBattle.combatants.find(
+        (c) => c.id === activeNpcCombatantId && c.side === "npc"
+      ) ?? null
+    );
+  }, [isGm, activeBattle, activeNpcCombatantId]);
+
+  const activeNpcTemplate = useMemo(() => {
+    if (!activeNpcCombatant?.monsterTemplateId) return null;
+    return (
+      allMonsterTemplates.find(
+        (t) => t.id === activeNpcCombatant.monsterTemplateId
+      ) ?? null
+    );
+  }, [activeNpcCombatant, allMonsterTemplates]);
+
+  const effectiveCombatSheet = useMemo(() => {
+    if (isGm && activeNpcCombatant && activeNpcTemplate) {
+      return monsterToCharacterSheet(activeNpcTemplate, activeNpcCombatant);
+    }
+    return activeCharacter;
+  }, [isGm, activeNpcCombatant, activeNpcTemplate, activeCharacter]);
+
+  const effectiveTurnEcoKey = effectiveCombatSheet?.characterKey ?? "default";
+  const effectiveTurnEco =
+    turnEconomyByChar[effectiveTurnEcoKey] ?? createFreshTurnEconomy();
+
+  const handleUpdateEffectiveTurnEconomy = useCallback(
+    (updater: (prev: TurnEconomyState) => TurnEconomyState) => {
+      setTurnEconomyByChar((prev) => {
+        const current = prev[effectiveTurnEcoKey] ?? createFreshTurnEconomy();
+        return { ...prev, [effectiveTurnEcoKey]: updater(current) };
+      });
+    },
+    [effectiveTurnEcoKey]
+  );
+
+  const handleUpdateCombatSheet = useCallback(
+    (nextSheet: CharacterSheet) => {
+      if (
+        isGm &&
+        activeNpcCombatant &&
+        nextSheet.characterKey === `npc:${activeNpcCombatant.id}` &&
+        latestRef.current.activeBattle
+      ) {
+        const cur = latestRef.current.activeBattle;
+        persistAndSyncBattle({
+          ...cur,
+          combatants: cur.combatants.map((c) =>
+            c.id === activeNpcCombatant.id
+              ? {
+                  ...c,
+                  currentHp: nextSheet.currentHp,
+                  activeConditions: normalizeConditions(nextSheet.activeConditions),
+                  persistentDamage: nextSheet.persistentDamage ?? [],
+                  isDefeated: nextSheet.currentHp <= 0,
+                }
+              : c
+          ),
+          updatedAt: Date.now(),
+        });
+        return;
+      }
+      handleUpdateCharacter(nextSheet);
+    },
+    [isGm, activeNpcCombatant, persistAndSyncBattle, handleUpdateCharacter]
+  );
+
+  const effectiveAllyTokenIds = useMemo(() => {
+    if (isGm && activeNpcCombatant && activeBattle) {
+      return activeBattle.combatants
+        .filter((c) => c.side === "npc" && c.id !== activeNpcCombatant.id && c.linkedTokenId)
+        .map((c) => c.linkedTokenId as string);
+    }
+    return allyTokenIds;
+  }, [isGm, activeNpcCombatant, activeBattle, allyTokenIds]);
+
+  // Client-local OBR map overlays (turn ring, HP bar, condition badges — 0 room metadata)
+  useEffect(() => {
+    if (!obr.isReady || !obr.isObrAvailable) return;
+    syncBattleOverlays({
+      role: obr.role,
+      gmBattle: isGm ? activeBattle : null,
+      playerSnapshot: !isGm ? playerBattleSnapshot : null,
+      tokens: isGm ? obr.gmSceneTokens : obr.sceneTokens,
+    });
+  }, [
+    obr.isReady,
+    obr.isObrAvailable,
+    obr.role,
+    isGm,
+    activeBattle,
+    playerBattleSnapshot,
+    obr.gmSceneTokens,
+    obr.sceneTokens,
+  ]);
+
+  useEffect(() => {
+    return () => {
+      void clearBattleOverlays();
+    };
+  }, []);
+
+  // Full-Screen GM Battle Console Realtime Bridge Host (secret-scoped channel)
+  const effectiveBridgeRoomId = obr.roomId ?? "standalone-room";
+
+  const pushAllBridgeChunks = useCallback(() => {
+    const host = bridgeHostRef.current;
+    if (!host) return;
+    const cur = latestRef.current;
+    const sess =
+      cur.fightSessions.find((s) => s.id === cur.activeSessionId) ??
+      cur.fightSessions[0];
+    host.pushBattle({
+      activeBattle: cur.activeBattle,
+      turnEconomyByChar: cur.turnEconomyByChar,
+      activeNpcCombatantId: cur.activeNpcCombatantId,
+      selectedTargetId: cur.selectedTarget?.id ?? null,
+    });
+    host.pushLibrary({
+      monsterTemplates: cur.monsterTemplates,
+      plannedEncounters: cur.plannedEncounters,
+      characters: cur.characters,
+    });
+    host.pushTokens({
+      gmSceneTokens: cur.gmSceneTokens,
+      sceneTokens: cur.sceneTokens,
+    });
+    host.pushSaves({ pendingSaves: cur.pendingSaves });
+    host.pushEvents({
+      activeSessionId: cur.activeSessionId,
+      activeSessionName: sess?.name ?? "Active Fight",
+      events: sess?.events ?? [],
+    });
+  }, []);
+
+  const handleConsoleCommand = useCallback(
+    (cmd: ConsoleCommand) => {
+      switch (cmd.type) {
+        case "START_ENCOUNTER":
+          void handleStartEncounter(cmd.encounter, {
+            spawnPlannedUnplaced: cmd.spawnPlannedUnplaced,
+          });
+          break;
+        case "UPDATE_BATTLE":
+          persistAndSyncBattle(cmd.battle);
+          break;
+        case "END_BATTLE":
+          handleEndBattle();
+          break;
+        case "ADVANCE_TURN":
+          handleAdvanceTurn(cmd.delta);
+          break;
+        case "ROLL_NPC_INIT":
+          handleRollNpcInit();
+          break;
+        case "SORT_INIT":
+          handleSortInit();
+          break;
+        case "SELECT_NPC_ACTOR":
+          setActiveNpcCombatantId(cmd.combatantId);
+          break;
+        case "SPAWN_COMBATANT_TOKEN": {
+          const c = latestRef.current.activeBattle?.combatants.find(
+            (x) => x.id === cmd.combatantId
+          );
+          if (c) void handleSpawnCombatantToken(c);
+          break;
+        }
+        case "TOGGLE_COMBATANT_HIDDEN":
+          void handleToggleCombatantHidden(cmd.combatantId);
+          break;
+        case "ADD_MONSTER_TO_BATTLE":
+          handleAddMonsterToLiveBattle(cmd.template);
+          break;
+        case "SAVE_TEMPLATE":
+          handleSaveTemplate(cmd.template);
+          break;
+        case "DELETE_TEMPLATE":
+          handleDeleteTemplate(cmd.id);
+          break;
+        case "SAVE_ENCOUNTER":
+          handleSaveEncounter(cmd.encounter);
+          break;
+        case "DELETE_ENCOUNTER":
+          handleDeleteEncounter(cmd.id);
+          break;
+        case "LOG_COMBAT_EVENT":
+          handleLogCombatEvent(cmd.event);
+          break;
+        case "UPDATE_TURN_ECONOMY":
+          setTurnEconomyByChar((prev) => ({ ...prev, [cmd.charKey]: cmd.economy }));
+          break;
+        case "RESOLVE_SAVE":
+          handleResolveSave(cmd.request, cmd.outcomes);
+          break;
+        case "DISMISS_SAVE":
+          handleDismissSave(cmd.requestId);
+          break;
+        case "ARM_AOE_ON_MAP":
+          void activateObrAoeTool(cmd.config);
+          break;
+        case "APPLY_DAMAGE_TO_TARGET":
+          handleApplyOutcomeToBattle(cmd);
+          break;
+      }
+    },
+    [
+      handleStartEncounter,
+      persistAndSyncBattle,
+      handleEndBattle,
+      handleAdvanceTurn,
+      handleRollNpcInit,
+      handleSortInit,
+      handleSpawnCombatantToken,
+      handleToggleCombatantHidden,
+      handleAddMonsterToLiveBattle,
+      handleSaveTemplate,
+      handleDeleteTemplate,
+      handleSaveEncounter,
+      handleDeleteEncounter,
+      handleLogCombatEvent,
+      handleResolveSave,
+      handleDismissSave,
+      handleApplyOutcomeToBattle,
+    ]
+  );
+
+  const consoleCommandRef = useRef(handleConsoleCommand);
+  consoleCommandRef.current = handleConsoleCommand;
+
+  useEffect(() => {
+    if (!isGm || !hasHydrated || !isBattleRealtimeConfigured()) return;
+    const secret = getOrCreateRoomGmSecret(effectiveBridgeRoomId);
+    const host = createObrBattleBridgeHost({
+      roomId: effectiveBridgeRoomId,
+      secret,
+      onConsoleHello: () => pushAllBridgeChunks(),
+      onCommand: (cmd) => consoleCommandRef.current(cmd),
+    });
+    bridgeHostRef.current = host;
+    return () => {
+      host?.close();
+      bridgeHostRef.current = null;
+    };
+  }, [isGm, hasHydrated, effectiveBridgeRoomId, consoleSecretVersion, pushAllBridgeChunks]);
+
+  // Push scoped updates to connected Browser Tab when relevant slices change
+  useEffect(() => {
+    bridgeHostRef.current?.pushBattle({
+      activeBattle,
+      turnEconomyByChar,
+      activeNpcCombatantId,
+      selectedTargetId: selectedTarget?.id ?? null,
+    });
+  }, [activeBattle, turnEconomyByChar, activeNpcCombatantId, selectedTarget?.id]);
+
+  useEffect(() => {
+    bridgeHostRef.current?.pushLibrary({
+      monsterTemplates,
+      plannedEncounters,
+      characters,
+    });
+  }, [monsterTemplates, plannedEncounters, characters]);
+
+  useEffect(() => {
+    bridgeHostRef.current?.pushTokens({
+      gmSceneTokens: obr.gmSceneTokens,
+      sceneTokens: obr.sceneTokens,
+    });
+  }, [obr.gmSceneTokens, obr.sceneTokens]);
+
+  useEffect(() => {
+    bridgeHostRef.current?.pushSaves({ pendingSaves });
+  }, [pendingSaves]);
+
+  useEffect(() => {
+    bridgeHostRef.current?.pushEvents({
+      activeSessionId,
+      activeSessionName: activeFightSession?.name ?? "Active Fight",
+      events: activeFightSession?.events ?? [],
+    });
+  }, [activeSessionId, activeFightSession]);
+
+  const handleOpenBattleConsole = useCallback(() => {
+    const secret = getOrCreateRoomGmSecret(effectiveBridgeRoomId);
+    const base = `${window.location.origin}${window.location.pathname}`;
+    const url = buildBattleConsoleUrl(base, effectiveBridgeRoomId, secret);
+    window.open(url, "_blank", "noopener");
+  }, [effectiveBridgeRoomId]);
+
+  const handleRotateConsoleKey = useCallback(() => {
+    rotateRoomGmSecret(effectiveBridgeRoomId);
+    setConsoleSecretVersion((v) => v + 1);
+    setUndoToast("Rotated Battle Console secret key (old browser tabs disconnected).");
+  }, [effectiveBridgeRoomId]);
+
   const activeSessionBeatsCount = activeFightSession?.events.length ?? 0;
 
   return (
@@ -1261,6 +1933,20 @@ export function App() {
       </header>
 
       <nav className="tab-bar" aria-label="Primary navigation">
+        <button
+          type="button"
+          className={`tab-btn ${activeTab === "battle" ? "tab-active" : ""}`}
+          onClick={() => setActiveTab("battle")}
+        >
+          <Flame size={14} />
+          <span>Battle</span>
+          {(isGm ? activeBattle?.status === "active" : playerBattleSnapshot?.visible) && (
+            <span className="tab-badge">
+              R{isGm ? activeBattle?.round ?? 1 : playerBattleSnapshot?.round ?? 1}
+            </span>
+          )}
+        </button>
+
         <button
           type="button"
           className={`tab-btn ${activeTab === "combat" ? "tab-active" : ""}`}
@@ -1348,11 +2034,91 @@ export function App() {
         </div>
       )}
 
+      {/* GM Active NPC / PC Switcher inside Combat when a battle is active */}
+      {isGm &&
+        activeTab === "combat" &&
+        activeBattle?.status === "active" &&
+        activeBattle.combatants.some((c) => c.side === "npc") && (
+          <div className="actor-switcher" role="tablist" aria-label="Pilot NPC or PC">
+            {activeBattle.combatants
+              .filter((c) => c.side === "npc")
+              .map((npc) => {
+                const isSelected = activeNpcCombatant?.id === npc.id;
+                return (
+                  <button
+                    key={npc.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={isSelected}
+                    className={`actor-pill ${isSelected ? "actor-pill-active" : ""}`}
+                    onClick={() => setActiveNpcCombatantId(npc.id)}
+                  >
+                    <Flame size={11} />
+                    <span>{npc.name}</span>
+                  </button>
+                );
+              })}
+            {characters.length > 0 && (
+              <button
+                type="button"
+                role="tab"
+                aria-selected={!activeNpcCombatant}
+                className={`actor-pill ${!activeNpcCombatant ? "actor-pill-active" : ""}`}
+                onClick={() => setActiveNpcCombatantId(null)}
+              >
+                <User size={11} />
+                <span>PCs</span>
+              </button>
+            )}
+          </div>
+        )}
+
       <main className="app-content">
         {undoToast && (
           <div className="alert alert-success" style={{ marginBottom: 8 }}>
             <span>↩ {undoToast}</span>
           </div>
+        )}
+        {activeTab === "battle" && (
+          <BattleTrackerPanel
+            isGm={isGm}
+            activeBattle={activeBattle}
+            playerSnapshot={playerBattleSnapshot}
+            encounters={plannedEncounters}
+            customTemplates={monsterTemplates}
+            characters={characters}
+            gmSceneTokens={obr.gmSceneTokens}
+            isObrAvailable={obr.isObrAvailable}
+            activeNpcCombatantId={activeNpcCombatant?.id ?? null}
+            catalogVersion={spellDbVersion}
+            onSaveTemplate={handleSaveTemplate}
+            onDeleteTemplate={handleDeleteTemplate}
+            onSaveEncounter={handleSaveEncounter}
+            onDeleteEncounter={handleDeleteEncounter}
+            onStartEncounter={handleStartEncounter}
+            onUpdateBattle={persistAndSyncBattle}
+            onEndBattle={handleEndBattle}
+            onAdvanceTurn={handleAdvanceTurn}
+            onRollNpcInit={handleRollNpcInit}
+            onSortInit={handleSortInit}
+            onActAsCombatant={(c) => {
+              setActiveNpcCombatantId(c.id);
+              setActiveTab("combat");
+            }}
+            onSpawnCombatantToken={handleSpawnCombatantToken}
+            onToggleCombatantHidden={handleToggleCombatantHidden}
+            onAddMonsterToLiveBattle={handleAddMonsterToLiveBattle}
+            onOpenBattleConsole={
+              isGm && isBattleRealtimeConfigured()
+                ? handleOpenBattleConsole
+                : undefined
+            }
+            onRotateConsoleKey={
+              isGm && isBattleRealtimeConfigured()
+                ? handleRotateConsoleKey
+                : undefined
+            }
+          />
         )}
         {activeTab === "combat" && (
           <CombatActionPanel
@@ -1361,9 +2127,9 @@ export function App() {
             activeSessionId={activeSessionId}
             onSelectActiveSession={handleSelectActiveSession}
             onCreateFightSession={handleCreateFightSession}
-            activeCharacter={activeCharacter}
-            turnEconomy={activeTurnEconomy}
-            onUpdateTurnEconomy={handleUpdateTurnEconomy}
+            activeCharacter={effectiveCombatSheet}
+            turnEconomy={effectiveTurnEco}
+            onUpdateTurnEconomy={handleUpdateEffectiveTurnEconomy}
             selectedTarget={selectedTarget}
             sceneTokens={obr.sceneTokens}
             playerId={obr.playerId}
@@ -1378,16 +2144,49 @@ export function App() {
             onConsumePendingMovement={handleClearActiveMovement}
             onDismissPendingMovement={handleClearActiveMovement}
             onSelectTarget={setSelectedTarget}
-            onUpdateCharacter={handleUpdateCharacter}
+            onUpdateCharacter={handleUpdateCombatSheet}
             onSaveSpellMetadata={handleSaveSpellMetadata}
             onLogCombatEvent={handleLogCombatEvent}
             targetConcealment={activeFightSession?.targetConcealment}
             onSetTargetConcealment={handleSetTargetConcealment}
-            allyTokenIds={allyTokenIds}
+            allyTokenIds={effectiveAllyTokenIds}
             canUndo={undoStack.length > 0}
             undoLabel={undoStack[undoStack.length - 1]?.label}
             onUndo={handleUndo}
             onOpenRestModal={() => setRestModalOpen(true)}
+            monsterContext={
+              isGm && activeNpcCombatant && activeNpcTemplate
+                ? {
+                    template: activeNpcTemplate,
+                    combatant: activeNpcCombatant,
+                    onSpendAbilityUse: (abName) => {
+                      const cur = latestRef.current.activeBattle;
+                      if (!cur) return;
+                      persistAndSyncBattle({
+                        ...cur,
+                        combatants: cur.combatants.map((c) =>
+                          c.id === activeNpcCombatant.id
+                            ? {
+                                ...c,
+                                expendedAbilityUses: {
+                                  ...(c.expendedAbilityUses ?? {}),
+                                  [abName]:
+                                    (c.expendedAbilityUses?.[abName] ?? 0) + 1,
+                                },
+                              }
+                            : c
+                        ),
+                        updatedAt: Date.now(),
+                      });
+                    },
+                  }
+                : null
+            }
+            onApplyOutcomeToBattle={
+              isGm && activeBattle?.status === "active"
+                ? handleApplyOutcomeToBattle
+                : undefined
+            }
           />
         )}
 
@@ -1442,6 +2241,11 @@ export function App() {
             pendingSaves={pendingSaves}
             onResolveSave={handleResolveSave}
             onDismissSave={handleDismissSave}
+            onApplyOutcomeToBattle={
+              activeBattle?.status === "active"
+                ? handleApplyOutcomeToBattle
+                : undefined
+            }
             canUndo={undoStack.length > 0}
             undoLabel={undoStack[undoStack.length - 1]?.label}
             onUndo={handleUndo}

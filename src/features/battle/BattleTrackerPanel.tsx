@@ -1,0 +1,808 @@
+import { useMemo, useState } from "react";
+import {
+  ChevronLeft,
+  ChevronRight,
+  Dices,
+  Eye,
+  EyeOff,
+  ExternalLink,
+  MapPin,
+  Plus,
+  Shield,
+  Swords,
+  Trash2,
+  KeyRound,
+  Square,
+} from "lucide-react";
+import type {
+  ActiveBattleState,
+  BattleCombatant,
+  BattleVisibilitySettings,
+  CharacterSheet,
+  MonsterTemplate,
+  PlannedEncounter,
+  PlayerBattleSnapshot,
+  PlayerHpVisibility,
+  TokenRef,
+} from "../../core/types";
+import { formatCondition } from "../combat/conditions";
+import { getBestiaryTemplates } from "./monsterCatalog";
+import { MonsterLibraryPanel } from "./MonsterLibraryPanel";
+import { EncounterPlannerPanel } from "./EncounterPlannerPanel";
+
+type BattleSubTab = "live" | "planner" | "library";
+
+interface BattleTrackerPanelProps {
+  isGm: boolean;
+  activeBattle: ActiveBattleState | null;
+  playerSnapshot: PlayerBattleSnapshot | null;
+  encounters: PlannedEncounter[];
+  customTemplates: MonsterTemplate[];
+  characters: CharacterSheet[];
+  gmSceneTokens: TokenRef[];
+  isObrAvailable: boolean;
+  activeNpcCombatantId?: string | null;
+  catalogVersion?: number;
+  onSaveTemplate: (tpl: MonsterTemplate) => void;
+  onDeleteTemplate: (id: string) => void;
+  onSaveEncounter: (enc: PlannedEncounter) => void;
+  onDeleteEncounter: (id: string) => void;
+  onStartEncounter: (
+    enc: PlannedEncounter,
+    opts: { spawnPlannedUnplaced: boolean }
+  ) => Promise<void>;
+  onUpdateBattle: (battle: ActiveBattleState) => void;
+  onEndBattle: () => void;
+  onAdvanceTurn: (delta: 1 | -1) => void;
+  onRollNpcInit: () => void;
+  onSortInit: () => void;
+  onActAsCombatant: (combatant: BattleCombatant) => void;
+  onSpawnCombatantToken: (combatant: BattleCombatant) => Promise<void>;
+  onToggleCombatantHidden: (combatantId: string) => Promise<void>;
+  onAddMonsterToLiveBattle: (tpl: MonsterTemplate) => void;
+  onOpenBattleConsole?: () => void;
+  onRotateConsoleKey?: () => void;
+  isConsoleMode?: boolean;
+}
+
+const HP_MODE_LABELS: Record<PlayerHpVisibility, string> = {
+  hidden: "HP: Hidden",
+  status_bar: "HP: Bar",
+  exact: "HP: Exact",
+};
+
+const HP_MODE_CYCLE: PlayerHpVisibility[] = ["status_bar", "exact", "hidden"];
+
+export function BattleTrackerPanel({
+  isGm,
+  activeBattle,
+  playerSnapshot,
+  encounters,
+  customTemplates,
+  characters,
+  gmSceneTokens,
+  isObrAvailable,
+  activeNpcCombatantId,
+  catalogVersion = 0,
+  onSaveTemplate,
+  onDeleteTemplate,
+  onSaveEncounter,
+  onDeleteEncounter,
+  onStartEncounter,
+  onUpdateBattle,
+  onEndBattle,
+  onAdvanceTurn,
+  onRollNpcInit,
+  onSortInit,
+  onActAsCombatant,
+  onSpawnCombatantToken,
+  onToggleCombatantHidden,
+  onAddMonsterToLiveBattle,
+  onOpenBattleConsole,
+  onRotateConsoleKey,
+  isConsoleMode = false,
+}: BattleTrackerPanelProps) {
+  const [subTab, setSubTab] = useState<BattleSubTab>(
+    activeBattle?.status === "active" ? "live" : "planner"
+  );
+  const [selectedEncId, setSelectedEncId] = useState<string>(encounters[0]?.id ?? "");
+  const [quickMonsterId, setQuickMonsterId] = useState<string>("");
+  const [editingCondId, setEditingCondId] = useState<string | null>(null);
+  const [quickCondText, setQuickCondText] = useState<string>("");
+
+  const allTemplates = useMemo(() => {
+    void catalogVersion;
+    const map = new Map<string, MonsterTemplate>();
+    for (const m of getBestiaryTemplates()) map.set(m.id, m);
+    for (const m of customTemplates) map.set(m.id, m);
+    return Array.from(map.values()).sort(
+      (a, b) => a.level - b.level || a.name.localeCompare(b.name)
+    );
+  }, [customTemplates, catalogVersion]);
+
+  // ---------- PLAYER VIEW ----------
+  if (!isGm) {
+    if (!playerSnapshot || !playerSnapshot.visible) {
+      return (
+        <div className="panel-stack">
+          <div className="empty-state">
+            <Swords size={20} style={{ marginBottom: 6, opacity: 0.7 }} />
+            <div>
+              {playerSnapshot?.name
+                ? `${playerSnapshot.name} (Round ${playerSnapshot.round ?? 1}) — Initiative is currently hidden by the GM.`
+                : "No active battle yet."}
+            </div>
+            <div className="row-sub" style={{ marginTop: 4 }}>
+              When your GM starts a battle and shares initiative, turn order and active
+              conditions appear here live.
+            </div>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div className="panel-stack">
+        <section className="card">
+          <div className="card-header">
+            <h2 className="card-title">
+              <Swords size={15} /> {playerSnapshot.name}
+            </h2>
+            <span className="badge">Round {playerSnapshot.round ?? 1}</span>
+          </div>
+
+          <div className="list-stack">
+            {playerSnapshot.combatants.map((c) => {
+              const isTurn = c.id === playerSnapshot.activeTurnCombatantId;
+              return (
+                <div
+                  key={c.id}
+                  className={`battle-row ${isTurn ? "battle-row-active" : ""} ${
+                    c.isDefeated ? "battle-row-defeated" : ""
+                  }`}
+                >
+                  <div className="init-badge">{c.initiative ?? "—"}</div>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="row-title">
+                      {isTurn && <span className="turn-arrow">▶ </span>}
+                      <span>{c.name}</span>{" "}
+                      <span className={`pill ${c.side === "pc" ? "pill-pc" : ""}`}>
+                        {c.side === "pc" ? "PC" : "NPC"}
+                      </span>
+                      {c.statusLabel && c.statusLabel !== "Healthy" && (
+                        <span
+                          className={`pill ${
+                            c.statusLabel === "Bloodied" ||
+                            c.statusLabel === "Critical" ||
+                            c.statusLabel === "Defeated"
+                              ? "pill-danger"
+                              : ""
+                          }`}
+                        >
+                          {c.statusLabel}
+                        </span>
+                      )}
+                    </div>
+
+                    {c.hpPercent !== undefined && (
+                      <div className="hp-bar-track" style={{ marginTop: 4 }}>
+                        <div
+                          className={`hp-bar-fill ${
+                            c.hpPercent <= 25
+                              ? "hp-bar-crit"
+                              : c.hpPercent <= 50
+                              ? "hp-bar-bloodied"
+                              : c.side === "pc"
+                              ? "hp-bar-pc"
+                              : "hp-bar-npc"
+                          }`}
+                          style={{ width: `${c.hpPercent}%` }}
+                        />
+                      </div>
+                    )}
+
+                    {c.currentHp !== undefined && c.maxHp !== undefined && (
+                      <div className="row-sub">
+                        HP {c.currentHp}/{c.maxHp}
+                        {c.ac ? ` · AC ${c.ac}` : ""}
+                      </div>
+                    )}
+
+                    {c.activeConditions.length > 0 && (
+                      <div className="condition-chip-row" style={{ marginTop: 4 }}>
+                        {c.activeConditions.map((cond) => (
+                          <span key={cond.name} className="cond-chip cond-chip-active">
+                            {formatCondition(cond)}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      </div>
+    );
+  }
+
+  // ---------- GM VIEW ----------
+  const updateVisibility = (patch: Partial<BattleVisibilitySettings>) => {
+    if (!activeBattle) return;
+    onUpdateBattle({
+      ...activeBattle,
+      visibility: { ...activeBattle.visibility, ...patch },
+      updatedAt: Date.now(),
+    });
+  };
+
+  const updateCombatant = (id: string, patch: Partial<BattleCombatant>) => {
+    if (!activeBattle) return;
+    onUpdateBattle({
+      ...activeBattle,
+      combatants: activeBattle.combatants.map((c) => {
+        if (c.id !== id) return c;
+        const next = { ...c, ...patch };
+        if (patch.currentHp !== undefined) {
+          next.currentHp = Math.max(0, Math.min(next.maxHp, patch.currentHp));
+          next.isDefeated = next.currentHp <= 0;
+        }
+        return next;
+      }),
+      updatedAt: Date.now(),
+    });
+  };
+
+  const removeCombatant = (id: string) => {
+    if (!activeBattle) return;
+    const remaining = activeBattle.combatants.filter((c) => c.id !== id);
+    onUpdateBattle({
+      ...activeBattle,
+      combatants: remaining,
+      activeTurnIndex: Math.min(
+        activeBattle.activeTurnIndex,
+        Math.max(0, remaining.length - 1)
+      ),
+      updatedAt: Date.now(),
+    });
+  };
+
+  const handleAddConditionToCombatant = (c: BattleCombatant) => {
+    const clean = quickCondText.trim();
+    if (!clean) return;
+    const m = clean.match(/^(.+?)\s+(\d+)$/);
+    const entry = m
+      ? { name: m[1].trim(), value: Number(m[2]) }
+      : { name: clean };
+    const existing = c.activeConditions.filter(
+      (x) => x.name.toLowerCase() !== entry.name.toLowerCase()
+    );
+    updateCombatant(c.id, { activeConditions: [...existing, entry] });
+    setQuickCondText("");
+    setEditingCondId(null);
+  };
+
+  const handleStartAndSwitch = async (
+    enc: PlannedEncounter,
+    opts: { spawnPlannedUnplaced: boolean }
+  ) => {
+    await onStartEncounter(enc, opts);
+    setSubTab("live");
+  };
+
+  const renderLiveBattle = () => {
+    if (!activeBattle || activeBattle.status !== "active") {
+      return (
+        <section className="card">
+          <div className="empty-state" style={{ padding: "18px 10px" }}>
+            <Swords size={22} style={{ marginBottom: 6, opacity: 0.75 }} />
+            <div>No active battle running.</div>
+            <div className="row-sub" style={{ marginTop: 4 }}>
+              Pick a pre-planned fight from <strong>Planner</strong> and click{" "}
+              <strong>Start Fight</strong> to launch in 1 click.
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              style={{ marginTop: 10 }}
+              onClick={() => setSubTab("planner")}
+            >
+              Open Encounter Planner
+            </button>
+          </div>
+        </section>
+      );
+    }
+
+    const vis = activeBattle.visibility;
+    const nextHpMode =
+      HP_MODE_CYCLE[
+        (HP_MODE_CYCLE.indexOf(vis.playerMonsterHp) + 1) % HP_MODE_CYCLE.length
+      ];
+
+    return (
+      <div className="panel-stack">
+        {/* Round & Turn Controls + GM Player Visibility Controls */}
+        <section className="card">
+          <div className="card-header">
+            <div>
+              <h2 className="card-title">{activeBattle.name}</h2>
+              <div className="row-sub">
+                Round {activeBattle.round} · {activeBattle.combatants.length} combatants
+              </div>
+            </div>
+            <div className="btn-row">
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={() => onAdvanceTurn(-1)}
+                title="Previous turn"
+              >
+                <ChevronLeft size={12} />
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                onClick={() => onAdvanceTurn(1)}
+                title="Advance turn (ticks Frightened/durations & resets action economy)"
+              >
+                Next Turn <ChevronRight size={12} />
+              </button>
+            </div>
+          </div>
+
+          {/* Player Visibility Toggles */}
+          <div className="visibility-strip">
+            <button
+              type="button"
+              className={`cond-chip ${vis.showInitiativeToPlayers ? "cond-chip-active" : ""}`}
+              onClick={() =>
+                updateVisibility({
+                  showInitiativeToPlayers: !vis.showInitiativeToPlayers,
+                })
+              }
+              title="Toggle whether Players can see the Initiative list"
+            >
+              {vis.showInitiativeToPlayers ? <Eye size={10} /> : <EyeOff size={10} />}{" "}
+              {vis.showInitiativeToPlayers ? "Init: Shown" : "Init: Hidden"}
+            </button>
+            <button
+              type="button"
+              className="cond-chip cond-chip-active"
+              onClick={() => updateVisibility({ playerMonsterHp: nextHpMode })}
+              title="Cycle how Players see Monster HP (Bar / Exact / Hidden)"
+            >
+              {HP_MODE_LABELS[vis.playerMonsterHp]}
+            </button>
+            <button
+              type="button"
+              className={`cond-chip ${vis.showMapOverlaysToPlayers ? "cond-chip-active" : ""}`}
+              onClick={() =>
+                updateVisibility({
+                  showMapOverlaysToPlayers: !vis.showMapOverlaysToPlayers,
+                })
+              }
+              title="Toggle on-map HP/condition overlays for Players"
+            >
+              Map Chips: {vis.showMapOverlaysToPlayers ? "On" : "Off"}
+            </button>
+          </div>
+
+          {/* Quick Initiative & Add Monster Strip */}
+          <div className="card-header" style={{ flexWrap: "wrap", gap: 4 }}>
+            <div className="btn-row">
+              <button
+                type="button"
+                className="btn btn-secondary btn-xs"
+                onClick={onRollNpcInit}
+                title="Roll 1d20 + Perception for all NPCs without initiative"
+              >
+                <Dices size={11} /> Roll NPC Init
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={onSortInit}
+                title="Sort combatants descending by Initiative"
+              >
+                Sort
+              </button>
+            </div>
+            <button
+              type="button"
+              className="btn btn-ghost btn-xs"
+              onClick={onEndBattle}
+              title="End active battle (keeps Fight Session log for Flow)"
+            >
+              <Square size={10} /> End Battle
+            </button>
+          </div>
+
+          <div className="inline-add-row">
+            <select
+              className="select input-xs"
+              value={quickMonsterId}
+              onChange={(e) => setQuickMonsterId(e.target.value)}
+            >
+              <option value="">+ Drop-in reinforcement monster...</option>
+              {allTemplates.map((t) => (
+                <option key={t.id} value={t.id}>
+                  Lv {t.level} · {t.name} (HP {t.maxHp}, AC {t.ac})
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              disabled={!quickMonsterId}
+              onClick={() => {
+                const tpl = allTemplates.find((t) => t.id === quickMonsterId);
+                if (tpl) {
+                  onAddMonsterToLiveBattle(tpl);
+                  setQuickMonsterId("");
+                }
+              }}
+            >
+              <Plus size={11} /> Add
+            </button>
+          </div>
+        </section>
+
+        {/* Grimoire-Style Live Combatant Rows */}
+        <div className="list-stack">
+          {activeBattle.combatants.map((c, idx) => {
+            const isTurn = idx === activeBattle.activeTurnIndex;
+            const isPiloted =
+              c.side === "npc" && activeNpcCombatantId === c.id;
+            const hpPct =
+              c.maxHp > 0
+                ? Math.max(0, Math.min(100, Math.round((c.currentHp / c.maxHp) * 100)))
+                : 0;
+            const bloodied = c.currentHp > 0 && hpPct <= 50;
+
+            return (
+              <div
+                key={c.id}
+                className={`battle-row ${isTurn ? "battle-row-active" : ""} ${
+                  c.isHiddenFromPlayers ? "battle-row-hidden" : ""
+                } ${c.isDefeated ? "battle-row-defeated" : ""}`}
+              >
+                <input
+                  className="init-input"
+                  type="number"
+                  value={c.initiative ?? ""}
+                  placeholder="—"
+                  title={`Initiative (bonus +${c.initiativeBonus})`}
+                  onChange={(e) =>
+                    updateCombatant(c.id, {
+                      initiative:
+                        e.target.value.trim() === "" ? null : Number(e.target.value),
+                    })
+                  }
+                />
+
+                <div style={{ flex: 1, minWidth: 0 }}>
+                  <div className="card-header" style={{ gap: 4 }}>
+                    <div className="row-title" style={{ minWidth: 0 }}>
+                      {isTurn && <span className="turn-arrow">▶ </span>}
+                      <span>{c.name}</span>{" "}
+                      <span className={`pill ${c.side === "pc" ? "pill-pc" : ""}`}>
+                        {c.side === "pc" ? "PC" : "NPC"}
+                      </span>
+                      {bloodied && <span className="pill pill-danger">Bloodied</span>}
+                      {c.isHiddenFromPlayers && (
+                        <span className="pill">Hidden</span>
+                      )}
+                    </div>
+                    <div className="btn-row">
+                      {c.side === "npc" && (
+                        <button
+                          type="button"
+                          className={`btn btn-xs ${
+                            isPiloted || isTurn ? "btn-primary" : "btn-secondary"
+                          }`}
+                          onClick={() => onActAsCombatant(c)}
+                          title="Pilot this NPC in the Combat panel"
+                        >
+                          {isPiloted ? "Playing" : "Act"}
+                        </button>
+                      )}
+                      {c.side === "npc" && (
+                        <button
+                          type="button"
+                          className="btn-icon btn-icon-xs"
+                          onClick={() => void onToggleCombatantHidden(c.id)}
+                          title={
+                            c.isHiddenFromPlayers
+                              ? "Reveal to players (and reveal token)"
+                              : "Hide from players (and hide token)"
+                          }
+                        >
+                          {c.isHiddenFromPlayers ? (
+                            <EyeOff size={11} />
+                          ) : (
+                            <Eye size={11} />
+                          )}
+                        </button>
+                      )}
+                      {c.side === "npc" && (
+                        <button
+                          type="button"
+                          className="btn-icon btn-icon-xs"
+                          onClick={() => removeCombatant(c.id)}
+                          title="Remove from battle"
+                        >
+                          <Trash2 size={10} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* HP Bar + Quick Inline Adjustments */}
+                  <div className="battle-hp-row">
+                    <span className="row-sub">
+                      <Shield size={10} /> AC {c.ac} ·{" "}
+                      <strong>
+                        {c.currentHp}/{c.maxHp}
+                      </strong>
+                    </span>
+                    <div className="btn-row">
+                      <button
+                        type="button"
+                        className="math-pill"
+                        onClick={() =>
+                          updateCombatant(c.id, { currentHp: c.currentHp - 5 })
+                        }
+                      >
+                        −5
+                      </button>
+                      <button
+                        type="button"
+                        className="math-pill"
+                        onClick={() =>
+                          updateCombatant(c.id, { currentHp: c.currentHp - 1 })
+                        }
+                      >
+                        −1
+                      </button>
+                      <button
+                        type="button"
+                        className="math-pill"
+                        onClick={() =>
+                          updateCombatant(c.id, { currentHp: c.currentHp + 5 })
+                        }
+                      >
+                        +5
+                      </button>
+                      <button
+                        type="button"
+                        className="math-pill"
+                        onClick={() =>
+                          setEditingCondId((prev) => (prev === c.id ? null : c.id))
+                        }
+                        title="Add condition chip"
+                      >
+                        +Cond
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="hp-bar-track">
+                    <div
+                      className={`hp-bar-fill ${
+                        hpPct <= 25
+                          ? "hp-bar-crit"
+                          : hpPct <= 50
+                          ? "hp-bar-bloodied"
+                          : c.side === "pc"
+                          ? "hp-bar-pc"
+                          : "hp-bar-npc"
+                      }`}
+                      style={{ width: `${hpPct}%` }}
+                    />
+                  </div>
+
+                  {/* Token Link / Spawn Row (for unplaced NPCs) */}
+                  {c.side === "npc" && !c.linkedTokenId && (
+                    <div className="battle-token-row">
+                      <span className="row-sub">Unplaced on map</span>
+                      <div className="btn-row">
+                        <button
+                          type="button"
+                          className="btn btn-secondary btn-xs"
+                          onClick={() => void onSpawnCombatantToken(c)}
+                          title="Spawn a token for this monster onto the OBR map"
+                        >
+                          <MapPin size={10} /> Spawn Token
+                        </button>
+                        {gmSceneTokens.length > 0 && (
+                          <select
+                            className="select select-compact"
+                            value=""
+                            onChange={(e) => {
+                              if (e.target.value) {
+                                updateCombatant(c.id, {
+                                  linkedTokenId: e.target.value,
+                                });
+                              }
+                            }}
+                          >
+                            <option value="">Link...</option>
+                            {gmSceneTokens.map((t) => (
+                              <option key={t.id} value={t.id}>
+                                {t.name}
+                              </option>
+                            ))}
+                          </select>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Active Conditions */}
+                  {c.activeConditions.length > 0 && (
+                    <div className="condition-chip-row" style={{ marginTop: 4 }}>
+                      {c.activeConditions.map((cond) => (
+                        <button
+                          key={cond.name}
+                          type="button"
+                          className="cond-chip cond-chip-active"
+                          title="Click to remove condition"
+                          onClick={() =>
+                            updateCombatant(c.id, {
+                              activeConditions: c.activeConditions.filter(
+                                (x) => x.name !== cond.name
+                              ),
+                            })
+                          }
+                        >
+                          {formatCondition(cond)} ×
+                        </button>
+                      ))}
+                    </div>
+                  )}
+
+                  {editingCondId === c.id && (
+                    <div className="inline-add-row" style={{ marginTop: 4 }}>
+                      <input
+                        className="input input-xs"
+                        placeholder="e.g. Prone, Frightened 2, Off-Guard"
+                        value={quickCondText}
+                        onChange={(e) => setQuickCondText(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter") handleAddConditionToCombatant(c);
+                        }}
+                        autoFocus
+                      />
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-xs"
+                        onClick={() => handleAddConditionToCombatant(c)}
+                      >
+                        Add
+                      </button>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  if (isConsoleMode) {
+    return renderLiveBattle();
+  }
+
+  return (
+    <div className="panel-stack">
+      {/* Sub-mode switcher + Full-Screen Browser Tab Launcher */}
+      <div className="card-header" style={{ gap: 6 }}>
+        <div className="segmented" style={{ flex: 1 }}>
+          <button
+            type="button"
+            className={`seg-btn ${subTab === "live" ? "seg-active" : ""}`}
+            onClick={() => setSubTab("live")}
+          >
+            Live
+          </button>
+          <button
+            type="button"
+            className={`seg-btn ${subTab === "planner" ? "seg-active" : ""}`}
+            onClick={() => setSubTab("planner")}
+          >
+            Planner
+          </button>
+          <button
+            type="button"
+            className={`seg-btn ${subTab === "library" ? "seg-active" : ""}`}
+            onClick={() => setSubTab("library")}
+          >
+            Monsters
+          </button>
+        </div>
+
+        {onOpenBattleConsole && (
+          <div className="btn-row">
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              onClick={onOpenBattleConsole}
+              title="Open full-screen GM Battle Console in a connected browser tab"
+            >
+              Console <ExternalLink size={11} />
+            </button>
+            {onRotateConsoleKey && (
+              <button
+                type="button"
+                className="btn-icon btn-icon-xs"
+                onClick={onRotateConsoleKey}
+                title="Rotate GM Console secret key (disconnects old browser tabs)"
+              >
+                <KeyRound size={11} />
+              </button>
+            )}
+          </div>
+        )}
+      </div>
+
+      {subTab === "live" && renderLiveBattle()}
+
+      {subTab === "planner" && (
+        <EncounterPlannerPanel
+          encounters={encounters}
+          customTemplates={customTemplates}
+          characters={characters}
+          gmSceneTokens={gmSceneTokens}
+          isObrAvailable={isObrAvailable}
+          catalogVersion={catalogVersion}
+          selectedEncounterId={selectedEncId}
+          onSelectEncounter={setSelectedEncId}
+          onSaveEncounter={onSaveEncounter}
+          onDeleteEncounter={onDeleteEncounter}
+          onStartEncounter={handleStartAndSwitch}
+        />
+      )}
+
+      {subTab === "library" && (
+        <MonsterLibraryPanel
+          customTemplates={customTemplates}
+          onSaveTemplate={onSaveTemplate}
+          onDeleteTemplate={onDeleteTemplate}
+          catalogVersion={catalogVersion}
+          onAddToEncounter={
+            encounters.length > 0
+              ? (tpl, count) => {
+                  const target =
+                    encounters.find((e) => e.id === selectedEncId) ?? encounters[0];
+                  if (!target) return;
+                  const existingSame = target.slots.filter(
+                    (s) => s.templateId === tpl.id
+                  ).length;
+                  const added = Array.from({ length: count }, (_, i) => ({
+                    id: `slot-${crypto.randomUUID().slice(0, 8)}`,
+                    templateId: tpl.id,
+                    displayName:
+                      count > 1 || existingSame > 0
+                        ? `${tpl.name} #${existingSame + i + 1}`
+                        : tpl.name,
+                    countIndex: existingSame + i + 1,
+                    tokenSnapshot: tpl.defaultToken,
+                    startHidden: false,
+                  }));
+                  onSaveEncounter({
+                    ...target,
+                    slots: [...target.slots, ...added],
+                    updatedAt: Date.now(),
+                  });
+                }
+              : undefined
+          }
+        />
+      )}
+    </div>
+  );
+}

@@ -1543,3 +1543,353 @@ body,
 .btn-danger:hover {
   background: rgba(239, 68, 68, 0.32);
 }
+
+
+/* Battle Tracker, Monster Library, Encounter Planner & Full-Screen GM Battle Console */
+.search-input-wrap {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px;
+  border-radius: 7px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  color: var(--text-muted);
+}
+
+.search-input-wrap > input {
+  border: none;
+  background: transparent;
+  padding-left: 0;
+  flex: 1;
+}
+
+.stat-input-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 5px;
+}
+
+.mini-field {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 10px;
+  color: var(--text-muted);
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+
+.monster-card-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.encounter-pill-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 8px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+.encounter-pill-active {
+  border-color: rgba(245, 158, 11, 0.7);
+  background: rgba(245, 158, 11, 0.1);
+}
+
+.encounter-select-btn {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  background: transparent;
+  border: none;
+  color: inherit;
+  cursor: pointer;
+  padding: 0;
+  text-align: left;
+}
+
+.inline-add-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.inline-add-row > select,
+.inline-add-row > input {
+  flex: 1;
+  min-width: 0;
+}
+
+.slot-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+.slot-placement-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.slot-placement-row > select {
+  flex: 1;
+  min-width: 130px;
+}
+
+.visibility-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.battle-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.battle-row-active {
+  background: var(--surface-alt);
+  border-color: rgba(245, 158, 11, 0.85);
+  border-left: 3px solid #f59e0b;
+}
+
+.battle-row-hidden {
+  opacity: 0.68;
+  border-style: dashed;
+}
+
+.battle-row-defeated {
+  opacity: 0.55;
+}
+
+.init-badge,
+.init-input {
+  width: 38px;
+  height: 32px;
+  flex-shrink: 0;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--text);
+  font-weight: 700;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  text-align: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.battle-row-active .init-badge,
+.battle-row-active .init-input {
+  background: rgba(245, 158, 11, 0.2);
+  border-color: rgba(245, 158, 11, 0.7);
+  color: #fde68a;
+}
+
+.turn-arrow {
+  color: #f59e0b;
+}
+
+.battle-hp-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.hp-bar-track {
+  width: 100%;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--bg);
+  overflow: hidden;
+  margin-top: 4px;
+}
+
+.hp-bar-fill {
+  height: 100%;
+  border-radius: 999px;
+  transition: width 0.18s ease;
+}
+
+.hp-bar-pc {
+  background: #38bdf8;
+}
+
+.hp-bar-npc {
+  background: #22c55e;
+}
+
+.hp-bar-bloodied {
+  background: #f59e0b;
+}
+
+.hp-bar-crit {
+  background: #ef4444;
+}
+
+.pill-pc {
+  background: rgba(56, 189, 248, 0.16);
+  border-color: rgba(56, 189, 248, 0.45);
+  color: #bae6fd;
+}
+
+.battle-token-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 5px;
+  padding-top: 5px;
+  border-top: 1px dashed var(--border);
+}
+
+.monster-context-card {
+  border-color: rgba(245, 158, 11, 0.45);
+  background: linear-gradient(180deg, rgba(245, 158, 11, 0.08), var(--surface));
+}
+
+/* Full-Screen Connected GM Battle Console (1440px desktop layout) */
+.console-shell {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--text);
+}
+
+.console-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 16px;
+  background: var(--surface);
+  border-bottom: 1px solid var(--border);
+  position: sticky;
+  top: 0;
+  z-index: 20;
+}
+
+.console-mode-switch {
+  min-width: 280px;
+}
+
+.console-turn-controls {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+.console-status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+  border: 1px solid var(--border);
+}
+
+.console-status-ok {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.55);
+  color: #86efac;
+}
+
+.console-status-wait {
+  background: rgba(245, 158, 11, 0.14);
+  border-color: rgba(245, 158, 11, 0.55);
+  color: #fde68a;
+}
+
+.console-grid-live {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(310px, 32%) minmax(360px, 40%) minmax(280px, 28%);
+  gap: 12px;
+  padding: 12px 16px;
+  max-width: 1560px;
+  width: 100%;
+  margin: 0 auto;
+  align-items: start;
+}
+
+.console-grid-planner {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1.2fr 1fr;
+  gap: 14px;
+  padding: 12px 16px;
+  max-width: 1440px;
+  width: 100%;
+  margin: 0 auto;
+  align-items: start;
+}
+
+.console-single {
+  flex: 1;
+  padding: 12px 16px;
+  max-width: 980px;
+  width: 100%;
+  margin: 0 auto;
+}
+
+.console-col {
+  min-width: 0;
+}
+
+.beat-row {
+  padding: 6px 8px;
+  border-radius: 6px;
+  background: var(--surface-alt);
+  border: 1px solid var(--border);
+}
+
+@media (max-width: 1100px) {
+  .console-grid-live {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 780px) {
+  .console-grid-live,
+  .console-grid-planner {
+    grid-template-columns: 1fr;
+  }
+}

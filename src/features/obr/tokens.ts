@@ -42,20 +42,34 @@ export function itemToTokenRef(item: Item, dpi?: number): TokenRef {
     id: item.id,
     name: extractTokenName(item),
     imageUrl: isImage(item) ? item.image.url : undefined,
+    visible: item.visible,
     position: { x: item.position.x, y: item.position.y },
     gridCell,
     gridSize,
+    tokenSnapshot: isImage(item)
+      ? {
+          imageUrl: item.image.url,
+          imageWidth: item.image.width,
+          imageHeight: item.image.height,
+          gridDpi: item.grid?.dpi,
+          scaleX: item.scale.x,
+          scaleY: item.scale.y,
+          gridSize,
+        }
+      : { gridSize },
   };
 }
 
-export async function getCharacterTokens(): Promise<TokenRef[]> {
+export async function getCharacterTokens(includeHidden = false): Promise<TokenRef[]> {
   if (!OBR.isAvailable || !OBR.isReady) return [];
   const isSceneReady = await OBR.scene.isReady();
   if (!isSceneReady) return [];
 
   const [dpi, items] = await Promise.all([
     OBR.scene.grid.getDpi(),
-    OBR.scene.items.getItems((item) => item.layer === "CHARACTER" && item.visible),
+    OBR.scene.items.getItems(
+      (item) => item.layer === "CHARACTER" && (includeHidden || item.visible)
+    ),
   ]);
 
   return items.map((item) => itemToTokenRef(item, dpi));

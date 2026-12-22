@@ -13,6 +13,8 @@ export const BROADCAST_CHANNELS = {
   PLAYER_SHEET_ASSIGNED: `${EXTENSION_ID}/player-sheet-assigned`,
   SHEET_SYNC_REQUEST: `${EXTENSION_ID}/sheet-sync-request`,
   PC_VITALS_PATCH: `${EXTENSION_ID}/pc-vitals-patch`,
+  BATTLE_SYNC: `${EXTENSION_ID}/battle-sync`,
+  BATTLE_SYNC_REQUEST: `${EXTENSION_ID}/battle-sync-request`,
 } as const;
 
 export const CONTEXT_MENU_ID = `${EXTENSION_ID}/log-action-on-target`;
@@ -20,7 +22,7 @@ export const AOE_TOOL_ID = `${EXTENSION_ID}/aoe-tool`;
 export const AOE_TOOL_MODE_ID = `${EXTENSION_ID}/aoe-target-mode`;
 
 export const DB_NAME = "pf2e-flow-fight-tracker";
-export const DB_VERSION = 4;
+export const DB_VERSION = 5;
 
 export const DEGREE_META = {
   crit_success: { label: "Crit Success", saveLabel: "Crit Pass", short: "CS", color: "#22c55e" },

@@ -13,19 +13,26 @@ https://kammenko.github.io/PF2e-Flow-Fight-Tracker/manifest.json
 
 ## Architecture Principles
 
-- **Zero OBR Room Metadata:** Character sheets, visual profiles, custom spell metadata, GM player assignments, pending saves, and named fight sessions live locally in **IndexedDB** (`pf2e-flow-fight-tracker`, `DB_VERSION = 4`, with automatic `localStorage` fallback).
-- **Real-Time Broadcast Sync:** All Player ↔ GM handoffs (`SAVE_REQUESTED`, `SAVE_RESOLVED`, `COMBAT_EVENT`, `CAST_FLASH`, `PLAYER_SHEET_ASSIGNED`, `SHEET_SYNC_REQUEST`) travel over `OBR.broadcast`.
-- **GM-Managed Roster, Scoped Player View:** The GM connects players to their sheets, companions, and map tokens centrally; players only see their own assigned character(s) and pets/companions.
-- **Optional Cloud Backing (Supabase):** Supports optional GM campaign Cloud Sync (`save_campaign` / `get_campaign` RPCs), shared AoN PF2e Spell & Combat Action catalog sync (`pf2e_spells`, `pf2e_combat_actions`), and anonymous in-app feedback submission (`submit-feedback` Edge Function → GitHub Issues) with zero secrets exposed in the browser.
+- **Zero OBR Room Metadata:** Character sheets, visual profiles, custom spell metadata, monster templates, planned encounters, active battles, GM player assignments, pending saves, and named fight sessions live locally in **IndexedDB** (`pf2e-flow-fight-tracker`, `DB_VERSION = 5`, with automatic `localStorage` fallback).
+- **Real-Time Broadcast Sync:** All Player ↔ GM handoffs (`SAVE_REQUESTED`, `SAVE_RESOLVED`, `COMBAT_EVENT`, `CAST_FLASH`, `PLAYER_SHEET_ASSIGNED`, `SHEET_SYNC_REQUEST`, `PC_VITALS_PATCH`, `BATTLE_SYNC`, `BATTLE_SYNC_REQUEST`) travel over `OBR.broadcast`.
+- **GM-Managed Roster, Scoped Player View:** The GM connects players to their sheets, companions, and map tokens centrally; players only see their own assigned character(s) and pets/companions—plus privacy-filtered initiative/status when shared by the GM.
+- **Optional Cloud Backing (Supabase):** Supports optional GM campaign Cloud Sync (`save_campaign` / `get_campaign` RPCs), shared AoN PF2e Spell, Combat Action & Bestiary catalog sync (`pf2e_spells`, `pf2e_combat_actions`, `pf2e_monsters`), live secret-scoped Supabase Realtime Broadcast for the **Full-Screen GM Battle Console**, and anonymous in-app feedback submission (`submit-feedback` Edge Function → GitHub Issues) with zero secrets exposed in the browser.
 
 ---
 
 ## Current Feature State
 
 ### 1. Role-Aware Navigation
-- **GM Tabs:** `Combat` · `Party` · `Saves` · `Flow`
-- **Player Tabs:** `Combat` · `Sheet` (strictly scoped to the player's own assigned character(s) and companions)
+- **GM Tabs:** `Battle` · `Combat` · `Party` · `Saves` · `Flow` (plus **Console ↗** launcher for the full-screen connected browser tab)
+- **Player Tabs:** `Battle` (privacy-filtered live turn order) · `Combat` · `Sheet` (strictly scoped to the player's own assigned character(s) and companions)
 - **Header:** Always-accessible **Feedback** button for both GM and Players (plus a **Role: PLAYER / GM** toggle when previewing outside OBR).
+
+### 1.5 GM Battle Console, Monster Library & Encounter Planner (`Battle` Tab & Full-Screen `?view=battle`)
+- **Reusable Monster Library (`MonsterLibraryPanel.tsx`):** Searchable PF2e Bestiary backed by Supabase `public.pf2e_monsters` (12 seeded starter creatures + built-in offline fallback), Quick Statblock Builder, and **Foundry VTT / PF2e Monster Tool JSON** importer.
+- **Pre-Planned Fights (`EncounterPlannerPanel.tsx`):** Build named encounters with PF2e Threat XP badges (`Trivial` → `Extreme`), capture existing hidden/visible map tokens, pin planned `(x, y)` spots on the map, or leave monsters unplaced.
+- **1-Click "Start Fight":** Reveals hidden pre-linked tokens, optionally auto-spawns unplaced monsters with planned spots (or generates crisp SVG monogram tokens when no image URL is set), creates a linked `FightSession`, and launches immediately—even with zero tokens placed on the map yet.
+- **GM Piloting NPCs & Visibility Controls:** Play any NPC's turn directly in `Combat` (full 3-action pips, Agile MAP, Strikes, Spells, AoE aiming, Monster Defenses & clickable Special Abilities, and 1-click **Apply to Target**). Live GM toggles control Player Initiative visibility, Player Monster HP mode (`Hidden` / `Status Bar` / `Exact`), per-monster Hide/Reveal, and client-local `OBR.scene.local` map overlays (active-turn ring, HP bar, condition pills).
+- **Full-Screen Connected Browser Tab (`?view=battle`):** 3-column desktop GM Battle Console synced live two-way with Owlbear Rodeo over a secret-scoped Supabase Realtime channel (`pf2e-battle:<room>:<secret>`), plus standalone between-session prep via Campaign Code Cloud Sync.
 
 ### 2. GM Party Roster & Player Sync (`Party` Tab)
 - **Centralized Sheet Import:** Import Pathbuilder 2e sheets via **URL / Build ID**, **JSON File**, **Paste JSON**, or built-in **Sample** character.
@@ -60,7 +67,9 @@ https://kammenko.github.io/PF2e-Flow-Fight-Tracker/manifest.json
 - **Automatic Movement & Staging Capture (`movementTracker.ts`):** Watches visible `CHARACTER` image token drags (`!item.attachedTo`, debounced 600ms), measures exact PF2e 5-10-5 distance, detects 5-ft melee adjacency (e.g. `"Moved 25 ft into melee with Undead"`), shows a dismissible pill with standalone **Stride** logging, and automatically attaches `movementContext` to the next Strike/Spell/Tactical Action.
 - **Reactions & Off-Turn Interrupts:** Compact **⚡ Reaction** toggle with quick presets (`Reactive Strike`, `Shield Block`, `Nimble Dodge`, `Custom`) that links `triggeredByEventId` to the latest logged combat beat.
 - **Iconic PF2e Tactical & Skill Actions:** Compact action bar (`Trip`, `Grapple`, `Shove`, `Demoralize`, `Tumble Through`, `Raise a Shield`, `Battle Medicine`) using the physical-dice 4-degree buttons and auto-populating conditions (`Prone`, `Grabbed`/`Restrained`, `Frightened 1`/`2`, `Shield Raised`).
-- **Visual Condition Chips:** Toggleable chips (`Prone`, `Frightened`, `Off-Guard`, `Grabbed`, `Shield Raised`, `Dying`) plus auto-derived **`Bloodied`** (`HP <= floor(maxHp / 2)` and `HP > 0`), snapshotted onto every `CombatEvent` and woven into Flow prompts.
+- **Visual Condition Chips, Persistent Damage, Hero Points, Dying/Wounded & Flat Checks:** Structured auto-ticking conditions (`Frightened 1–4`, `Sickened`, `Slowed`, `Stunned`, `Drained`, `Clumsy`, `Enfeebled`, timed buffs like `Bless (10 rds)`) with `+ / -` steppers; End Turn auto-decrements `Frightened` & round timers, clears `Shield Raised`, and fires the Persistent Damage recovery banner (`Recovered` / `Still Burning` / `Assisted DC 10`). Tracks Hero Points (`0–3`), `Dying (0–4)` / `Wounded (0–3)` with automatic `DC 10 + Dying` Recovery Check banners and `Stabilize (Hero Pt)`, plus per-fight target `Concealed (DC 5)` / `Hidden (DC 11)` Flat Check banners.
+- **Automatic Flanking, One-Click Undo & Fast HP Math:** Pure PF2e flanking geometry (`isFlanked` for 1×1 Medium and 2×2+ Large/Huge tokens) displays **`Off-Guard (Flanked −2 AC)`** above Strike buttons and tags Flow events; 10-action **`↩ Undo`** (`Ctrl+Z` / `Cmd+Z`) reverts combat logs, restores action pips/resources, and returns resolved GM saves to the queue; **`½` / `2×` / `−5` / `+5` / `−R`** pills handle instant resistance/crit HP math.
+- **1-Tap 10-Min Rest & GM Party Rest / Daily Prep:** Players get a **`☕ 10-Min Rest`** checklist (`Refocus`, clear combat conditions & persistent damage, `Treat Wounds`, `Repair Shield`); GMs get **Party 10-Min Rest** and confirmed **Daily Prep (All)** controls in `Party`.
 - Roll physical dice IRL and tap **`Crit Success`**, **`Success`**, **`Fail`**, or **`Crit Fail`** with optional rolled damage, damage type, and tactical notes.
 
 ### 6. Exact PF2e 5-10-5 Grid AoE Targeting & Room-Wide Cast Flash (`Combat` → `AoE Template`)
@@ -157,6 +166,7 @@ src/
 ### Supabase Backend Objects
 - `public.pf2e_spells` (RLS enabled, public read for `anon`/`authenticated`; synced on startup for AoN spells, AoE shapes, variants & links)
 - `public.pf2e_combat_actions` (RLS enabled, public read for `anon`/`authenticated`; synced on startup for AoN feat/combat actions & MAP rules)
+- `public.pf2e_monsters` (RLS enabled, public read for `anon`/`authenticated`; synced on startup for PF2e Bestiary monsters, strikes, spells & abilities)
 - `public.feedback_submissions` (RLS enabled, `anon`/`authenticated` revoked; written only by `submit-feedback` Edge Function via `service_role`)
 - `private.campaigns` (RLS enabled, private schema) + `public.save_campaign(p_code, p_payload)` and `public.get_campaign(p_code)` RPCs
 

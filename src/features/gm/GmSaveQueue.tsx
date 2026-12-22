@@ -12,6 +12,12 @@ interface GmSaveQueueProps {
   pendingSaves: SaveRequestPayload[];
   onResolveSave: (request: SaveRequestPayload, outcomes: SaveTargetOutcome[]) => void;
   onDismissSave: (requestId: string) => void;
+  onApplyOutcomeToBattle?: (params: {
+    tokenId?: string;
+    targetName?: string;
+    damage?: number;
+    conditions?: string[];
+  }) => void;
   canUndo?: boolean;
   undoLabel?: string;
   onUndo?: () => void;
@@ -46,6 +52,7 @@ export function GmSaveQueue({
   pendingSaves,
   onResolveSave,
   onDismissSave,
+  onApplyOutcomeToBattle,
   canUndo = false,
   undoLabel,
   onUndo,
@@ -198,7 +205,31 @@ export function GmSaveQueue({
                   const state = getDraft(req.id, target.tokenId, req.rolledDamage);
                   return (
                     <div key={target.tokenId} className="save-target-card">
-                      <div className="row-title">{target.tokenName}</div>
+                      <div className="card-header">
+                        <div className="row-title">{target.tokenName}</div>
+                        {onApplyOutcomeToBattle &&
+                          (state.damage.trim() || state.condition.trim()) && (
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              onClick={() =>
+                                onApplyOutcomeToBattle({
+                                  tokenId: target.tokenId,
+                                  targetName: target.tokenName,
+                                  damage: state.damage.trim()
+                                    ? Number(state.damage)
+                                    : undefined,
+                                  conditions: state.condition.trim()
+                                    ? [state.condition.trim()]
+                                    : undefined,
+                                })
+                              }
+                              title="Apply damage & condition to this target in the Battle Tracker"
+                            >
+                              Apply
+                            </button>
+                          )}
+                      </div>
                       <div className="save-degree-row">
                         {SAVE_DEGREES.map((deg) => (
                           <button

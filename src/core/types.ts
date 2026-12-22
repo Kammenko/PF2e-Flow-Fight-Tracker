@@ -193,10 +193,12 @@ export interface TokenRef {
   id: string;
   name: string;
   imageUrl?: string;
+  visible?: boolean;
   position: { x: number; y: number };
   gridCell?: { x: number; y: number };
   /** Token footprint in grid squares (e.g. 1x1 Medium, 2x2 Large) */
   gridSize?: { width: number; height: number };
+  tokenSnapshot?: TokenSnapshot;
 }
 
 export interface AoeSpatialSummary {

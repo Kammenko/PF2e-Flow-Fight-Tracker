@@ -13,6 +13,7 @@ export interface ObrContextState {
   playerName: string;
   roomId: string | null;
   sceneTokens: TokenRef[];
+  gmSceneTokens: TokenRef[];
   partyPlayers: PartyMemberRef[];
   /** Only active outside OBR for local browser testing */
   setSimulatedRole: (role: ObrRole) => void;
@@ -45,6 +46,9 @@ export function useObrContext(): ObrContextState {
   const [sceneTokens, setSceneTokens] = useState<TokenRef[]>(() =>
     OBR.isAvailable ? [] : DEMO_TOKENS
   );
+  const [gmSceneTokens, setGmSceneTokens] = useState<TokenRef[]>(() =>
+    OBR.isAvailable ? [] : DEMO_TOKENS
+  );
   const [partyPlayers, setPartyPlayers] = useState<PartyMemberRef[]>(() =>
     OBR.isAvailable ? [] : DEMO_PARTY_PLAYERS
   );
@@ -62,9 +66,10 @@ export function useObrContext(): ObrContextState {
 
     const refreshTokens = async () => {
       try {
-        const tokens = await getCharacterTokens();
+        const allTokens = await getCharacterTokens(true);
         if (!cancelled) {
-          setSceneTokens(tokens);
+          setGmSceneTokens(allTokens);
+          setSceneTokens(allTokens.filter((t) => t.visible !== false));
         }
       } catch (err) {
         console.warn("[PF2e Flow] Unable to read scene tokens:", err);
@@ -111,6 +116,7 @@ export function useObrContext(): ObrContextState {
           void refreshTokens();
         } else {
           setSceneTokens([]);
+          setGmSceneTokens([]);
         }
       });
     });
@@ -138,6 +144,7 @@ export function useObrContext(): ObrContextState {
     playerName,
     roomId,
     sceneTokens,
+    gmSceneTokens,
     partyPlayers,
     setSimulatedRole,
   };

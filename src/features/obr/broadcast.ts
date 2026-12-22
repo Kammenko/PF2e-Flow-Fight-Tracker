@@ -4,6 +4,7 @@ import type {
   CastFlashPayload,
   CombatEvent,
   PcVitalsPatchPayload,
+  PlayerBattleSnapshot,
   PlayerSheetAssignedPayload,
   SaveRequestPayload,
   SaveResolvedPayload,
@@ -21,6 +22,8 @@ const localListeners = {
   playerSheetAssigned: new Set<Listener<PlayerSheetAssignedPayload>>(),
   sheetSyncRequest: new Set<Listener<SheetSyncRequestPayload>>(),
   pcVitalsPatch: new Set<Listener<PcVitalsPatchPayload>>(),
+  battleSync: new Set<Listener<PlayerBattleSnapshot>>(),
+  battleSyncRequest: new Set<Listener<{ playerId: string }>>(),
 };
 
 export async function broadcastSaveRequested(
@@ -118,6 +121,34 @@ export async function broadcastPcVitalsPatch(
     );
   } else {
     localListeners.pcVitalsPatch.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastBattleSync(
+  payload: PlayerBattleSnapshot
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.BATTLE_SYNC,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.battleSync.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastBattleSyncRequest(
+  payload: { playerId: string }
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.BATTLE_SYNC_REQUEST,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.battleSyncRequest.forEach((fn) => fn(payload));
   }
 }
 
@@ -264,6 +295,48 @@ export function subscribePcVitalsPatch(
 
   return () => {
     localListeners.pcVitalsPatch.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribeBattleSync(
+  handler: Listener<PlayerBattleSnapshot>
+): () => void {
+  localListeners.battleSync.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.BATTLE_SYNC,
+      (event) => {
+        handler(event.data as PlayerBattleSnapshot);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.battleSync.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribeBattleSyncRequest(
+  handler: Listener<{ playerId: string }>
+): () => void {
+  localListeners.battleSyncRequest.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.BATTLE_SYNC_REQUEST,
+      (event) => {
+        handler(event.data as { playerId: string });
+      }
+    );
+  }
+
+  return () => {
+    localListeners.battleSyncRequest.delete(handler);
     unsubObr?.();
   };
 }

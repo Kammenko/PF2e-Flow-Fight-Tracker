@@ -1,9 +1,12 @@
 import { DB_NAME, DB_VERSION } from "./constants";
 import type {
+  ActiveBattleState,
   CampaignBackupDocument,
   CharacterSheet,
   CombatEvent,
   FightSession,
+  MonsterTemplate,
+  PlannedEncounter,
   PlayerSheetAssignment,
   SaveRequestPayload,
   SessionResources,
@@ -20,6 +23,9 @@ const STORES = {
   PENDING_SAVES: "pending_saves",
   PLAYER_ASSIGNMENTS: "player_assignments",
   SPELL_METADATA: "spell_metadata",
+  MONSTER_TEMPLATES: "monster_templates",
+  PLANNED_ENCOUNTERS: "planned_encounters",
+  ACTIVE_BATTLE: "active_battle",
 } as const;
 
 type StoreName = (typeof STORES)[keyof typeof STORES];
@@ -64,6 +70,15 @@ function openDatabase(): Promise<IDBDatabase | null> {
         }
         if (!db.objectStoreNames.contains(STORES.SPELL_METADATA)) {
           db.createObjectStore(STORES.SPELL_METADATA, { keyPath: "spellKey" });
+        }
+        if (!db.objectStoreNames.contains(STORES.MONSTER_TEMPLATES)) {
+          db.createObjectStore(STORES.MONSTER_TEMPLATES, { keyPath: "id" });
+        }
+        if (!db.objectStoreNames.contains(STORES.PLANNED_ENCOUNTERS)) {
+          db.createObjectStore(STORES.PLANNED_ENCOUNTERS, { keyPath: "id" });
+        }
+        if (!db.objectStoreNames.contains(STORES.ACTIVE_BATTLE)) {
+          db.createObjectStore(STORES.ACTIVE_BATTLE, { keyPath: "id" });
         }
       };
       request.onsuccess = () => resolve(request.result);
@@ -249,6 +264,14 @@ export function parseCampaignBackup(raw: unknown): CampaignBackupDocument {
     assignments: normalizeAssignments(obj.assignments),
     customSpells: Array.isArray(obj.customSpells) ? obj.customSpells : [],
     fightSessions,
+    monsterTemplates: Array.isArray(obj.monsterTemplates) ? obj.monsterTemplates : [],
+    plannedEncounters: Array.isArray(obj.plannedEncounters)
+      ? obj.plannedEncounters
+      : [],
+    activeBattle:
+      obj.activeBattle && typeof obj.activeBattle === "object"
+        ? (obj.activeBattle as ActiveBattleState)
+        : null,
   };
 }
 
@@ -395,6 +418,57 @@ export const localStore = {
   deleteCustomSpell: (spellKey: string) =>
     deleteItem(STORES.SPELL_METADATA, "spellKey", spellKey),
 
+  // Monster Templates (GM Library)
+  loadMonsterTemplates: () => getAll<MonsterTemplate>(STORES.MONSTER_TEMPLATES),
+  saveMonsterTemplate: (tpl: MonsterTemplate) =>
+    putItem(
+      STORES.MONSTER_TEMPLATES,
+      "id",
+      tpl as unknown as Record<string, unknown>
+    ),
+  replaceMonsterTemplates: (templates: MonsterTemplate[]) =>
+    replaceAll(
+      STORES.MONSTER_TEMPLATES,
+      "id",
+      templates as unknown as Record<string, unknown>[]
+    ),
+  deleteMonsterTemplate: (id: string) =>
+    deleteItem(STORES.MONSTER_TEMPLATES, "id", id),
+
+  // Planned Encounters
+  loadPlannedEncounters: async (): Promise<PlannedEncounter[]> => {
+    const list = await getAll<PlannedEncounter>(STORES.PLANNED_ENCOUNTERS);
+    return list.sort((a, b) => b.updatedAt - a.updatedAt);
+  },
+  savePlannedEncounter: (enc: PlannedEncounter) =>
+    putItem(
+      STORES.PLANNED_ENCOUNTERS,
+      "id",
+      enc as unknown as Record<string, unknown>
+    ),
+  replacePlannedEncounters: (encounters: PlannedEncounter[]) =>
+    replaceAll(
+      STORES.PLANNED_ENCOUNTERS,
+      "id",
+      encounters as unknown as Record<string, unknown>[]
+    ),
+  deletePlannedEncounter: (id: string) =>
+    deleteItem(STORES.PLANNED_ENCOUNTERS, "id", id),
+
+  // Active Battle State
+  loadActiveBattle: async (): Promise<ActiveBattleState | null> => {
+    const rows = await getAll<ActiveBattleState>(STORES.ACTIVE_BATTLE);
+    return rows.find((r) => r.id === "current") ?? rows[0] ?? null;
+  },
+  saveActiveBattle: (battle: ActiveBattleState | null) =>
+    battle
+      ? putItem(
+          STORES.ACTIVE_BATTLE,
+          "id",
+          { ...battle, id: "current" } as unknown as Record<string, unknown>
+        )
+      : clearStore(STORES.ACTIVE_BATTLE),
+
   // Full Campaign Restore (for 1-Click Import & Cloud Pull)
   restoreCampaignBackup: async (backup: CampaignBackupDocument): Promise<void> => {
     await Promise.all([
@@ -403,6 +477,9 @@ export const localStore = {
       localStore.replaceAssignments(backup.assignments),
       localStore.replaceCustomSpells(backup.customSpells),
       localStore.replaceFightSessions(backup.fightSessions),
+      localStore.replaceMonsterTemplates(backup.monsterTemplates ?? []),
+      localStore.replacePlannedEncounters(backup.plannedEncounters ?? []),
+      localStore.saveActiveBattle(backup.activeBattle ?? null),
     ]);
     if (backup.activeSessionId) {
       localStore.setActiveSessionId(backup.activeSessionId);
