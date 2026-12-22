@@ -14,7 +14,7 @@ import {
   Wifi,
   WifiOff,
 } from "lucide-react";
-import { ICON_URL } from "../../core/constants";
+import { LOGO_URL } from "../../core/constants";
 import {
   createBattleConsoleClient,
   isBattleRealtimeConfigured,
@@ -440,7 +440,7 @@ export function BattleConsolePage() {
       {/* Top Command Header Bar (matches Stitch GM Battle Console) */}
       <header className="console-header">
         <div className="brand">
-          <img src={ICON_URL} alt="" className="brand-icon" />
+          <img src={LOGO_URL} alt="" className="brand-icon" />
           <div>
             <h1 className="brand-title">PF2e Flow · GM Battle Console</h1>
             <div className="brand-sub">

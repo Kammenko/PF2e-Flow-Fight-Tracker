@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <!-- Full-color Hub compass emblem matching hub.nissatech.com -->
+  <rect width="128" height="128" rx="28" fill="#1b1b1b"/>
+  <circle cx="64" cy="64" r="54" stroke="#d5c489" stroke-width="3.5"/>
+  <path
+    d="M64 22L75 53L106 64L75 75L64 106L53 75L22 64L53 53Z"
+    fill="#d5c489"
+    stroke="#522e2c"
+    stroke-width="4.5"
+    stroke-linejoin="miter"
+  />
+</svg>

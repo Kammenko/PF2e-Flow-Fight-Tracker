@@ -8,6 +8,7 @@ export const HUB_SYNC_ENDPOINT_URL =
 const BASE_URL =
   (import.meta as unknown as { env?: Record<string, string> }).env?.BASE_URL ?? "/";
 export const ICON_URL = `${BASE_URL}icon.svg`;
+export const LOGO_URL = `${BASE_URL}logo.svg`;
 
 export const BROADCAST_CHANNELS = {
   SAVE_REQUESTED: `${EXTENSION_ID}/save-requested`,

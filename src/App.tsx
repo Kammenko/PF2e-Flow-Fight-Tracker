@@ -9,7 +9,7 @@ import {
   MessageSquarePlus,
   Flame,
 } from "lucide-react";
-import { ICON_URL } from "./core/constants";
+import { LOGO_URL } from "./core/constants";
 import { createDefaultFightSession, localStore } from "./core/storage";
 import {
   isCloudSyncConfigured,
@@ -2111,7 +2111,7 @@ export function App() {
     <div className="app-shell">
       <header className="app-header">
         <div className="brand">
-          <img src={ICON_URL} alt="" className="brand-icon" />
+          <img src={LOGO_URL} alt="" className="brand-icon" />
           <div>
             <h1 className="brand-title">PF2e Flow Fight Tracker</h1>
             <div className="brand-sub">

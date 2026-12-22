@@ -4,7 +4,7 @@
   "manifest_version": 1,
   "author": "PF2e Flow",
   "description": "Local-first PF2e combat tracker with Pathbuilder import, 5-10-5 AoE targeting, GM save queue, and Flow export.",
-  "icon": "/icon.svg",
+  "icon": "/logo.svg",
   "action": {
     "title": "PF2e Flow Fight Tracker",
     "icon": "/icon.svg",

@@ -1,7 +1,8 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" fill="none">
-  <rect width="64" height="64" rx="14" fill="#18181B"/>
-  <path d="M32 8L52 19.5V44.5L32 56L12 44.5V19.5L32 8Z" stroke="#F59E0B" stroke-width="3.5" fill="#27272A"/>
-  <path d="M32 15L45 22.5V37.5L32 45L19 37.5V22.5L32 15Z" stroke="#FB923C" stroke-width="2" stroke-dasharray="3 3" opacity="0.7"/>
-  <path d="M23 41L41 23M41 23H31M41 23V33" stroke="#FDE68A" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round"/>
-  <circle cx="23" cy="41" r="3.5" fill="#EF4444"/>
+  <!-- Transparent-background Hub compass emblem for OBR toolbar/tool CSS mask -->
+  <circle cx="32" cy="32" r="27.5" stroke="#FFFFFF" stroke-width="3.2"/>
+  <path
+    d="M32 11L37.5 26.5L53 32L37.5 37.5L32 53L26.5 37.5L11 32L26.5 26.5Z"
+    fill="#FFFFFF"
+  />
 </svg>
