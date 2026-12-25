@@ -31,8 +31,9 @@ export function createBattleFromEncounter(params: {
   templates: MonsterTemplate[];
   pcs: CharacterSheet[];
   fightSessionId: string;
+  initialStatus?: "prep" | "active";
 }): ActiveBattleState {
-  const { encounter, templates, pcs, fightSessionId } = params;
+  const { encounter, templates, pcs, fightSessionId, initialStatus = "active" } = params;
   const tplById = new Map(templates.map((t) => [t.id, t]));
   const combatants: BattleCombatant[] = [];
 
@@ -91,11 +92,26 @@ export function createBattleFromEncounter(params: {
     encounterId: encounter.id,
     fightSessionId,
     name: encounter.name,
-    status: "active",
+    status: initialStatus,
     round: 1,
     activeTurnIndex: 0,
     combatants,
     visibility: { ...DEFAULT_BATTLE_VISIBILITY },
+    updatedAt: Date.now(),
+  };
+}
+
+/**
+ * Transitions a battle from Stage 1 (Initiative / "prep") into Stage 2 (Live Combat / "active"),
+ * sorting all combatants descending by Initiative and starting Round 1, Turn 1.
+ */
+export function beginActiveCombat(battle: ActiveBattleState): ActiveBattleState {
+  return {
+    ...battle,
+    status: "active",
+    round: 1,
+    activeTurnIndex: 0,
+    combatants: sortCombatantsByInitiative(battle.combatants),
     updatedAt: Date.now(),
   };
 }
@@ -163,8 +179,8 @@ export function applyPlayerInitiativeToBattle(
     i === idx ? { ...c, initiative: initVal } : c
   );
 
-  // Auto-sort during initial Round 1 setup; preserve active turn actor mid-fight
-  if (battle.round === 1 && battle.activeTurnIndex === 0) {
+  // Auto-sort during initial Initiative / Round 1 setup; preserve active turn actor mid-fight
+  if (battle.status === "prep" || (battle.round === 1 && battle.activeTurnIndex === 0)) {
     return {
       battle: {
         ...battle,
@@ -398,13 +414,57 @@ function deriveStatusLabel(
 export function buildPlayerBattleSnapshot(
   battle: ActiveBattleState | null
 ): PlayerBattleSnapshot {
-  if (!battle || battle.status !== "active") {
-    return { visible: false, combatants: [], updatedAt: Date.now() };
+  if (!battle || battle.status === "ended") {
+    return {
+      visible: false,
+      phase: "free_roam",
+      combatants: [],
+      updatedAt: Date.now(),
+    };
+  }
+
+  // Stage 1 (Initiative): Show PCs' submitted initiatives ONLY — never leak enemies yet!
+  if (battle.status === "prep") {
+    const pcOnly: PlayerBattleCombatantView[] = battle.combatants
+      .filter((c) => c.side === "pc")
+      .map((c) => {
+        const pct =
+          c.maxHp > 0
+            ? Math.max(0, Math.min(100, Math.round((c.currentHp / c.maxHp) * 100)))
+            : 0;
+        return {
+          id: c.id,
+          side: "pc",
+          name: c.name,
+          characterKey: c.characterKey,
+          linkedTokenId: c.linkedTokenId,
+          initiative: c.initiative,
+          ac: c.ac,
+          currentHp: c.currentHp,
+          maxHp: c.maxHp,
+          hpPercent: pct,
+          statusLabel: deriveStatusLabel(c.currentHp, c.maxHp, c.isDefeated),
+          activeConditions: c.activeConditions as ConditionEntry[],
+          isDefeated: c.isDefeated || c.currentHp <= 0,
+        };
+      });
+
+    return {
+      visible: false,
+      phase: "initiative",
+      battleId: battle.id,
+      name: battle.name,
+      round: 1,
+      showMapOverlays: false,
+      combatants: pcOnly,
+      updatedAt: battle.updatedAt,
+    };
   }
 
   if (!battle.visibility.showInitiativeToPlayers) {
     return {
       visible: false,
+      phase: "combat",
       battleId: battle.id,
       name: battle.name,
       round: battle.round,
@@ -467,6 +527,7 @@ export function buildPlayerBattleSnapshot(
 
   return {
     visible: true,
+    phase: "combat",
     battleId: battle.id,
     name: battle.name,
     round: battle.round,

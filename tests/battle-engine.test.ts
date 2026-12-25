@@ -7,6 +7,7 @@ import {
   sortCombatantsByInitiative,
   rollNpcInitiatives,
   applyPlayerInitiativeToBattle,
+  beginActiveCombat,
   advanceBattleTurn,
   monsterToCharacterSheet,
   buildPlayerBattleSnapshot,
@@ -237,4 +238,37 @@ test("applyPlayerInitiativeToBattle updates PC initiative and auto-sorts on Roun
   assert.equal(matchedName, "Valeros");
   assert.equal(afterPc.combatants[0].name, "Valeros");
   assert.equal(afterPc.combatants[0].initiative, 27);
+});
+
+test("Battle lifecycle transitions Free Roam -> Initiative (PCs only) -> Combat -> Free Roam", () => {
+  // 1. Free Roam (no battle)
+  const freeRoamSnap = buildPlayerBattleSnapshot(null);
+  assert.equal(freeRoamSnap.phase, "free_roam");
+  assert.equal(freeRoamSnap.visible, false);
+
+  // 2. Stage 1: Initiative ("prep") — only PCs sent to players, enemies stay hidden!
+  const prepBattle = createBattleFromEncounter({
+    encounter: sampleEncounter,
+    templates: BUILTIN_MONSTER_TEMPLATES,
+    pcs: [pcSheet],
+    fightSessionId: "sess-flow",
+    initialStatus: "prep",
+  });
+  const initSnap = buildPlayerBattleSnapshot(prepBattle);
+  assert.equal(initSnap.phase, "initiative");
+  assert.equal(initSnap.visible, false);
+  assert.equal(initSnap.combatants.every((c) => c.side === "pc"), true);
+
+  // 3. Stage 2: Begin Combat ("active")
+  const activeBattle = beginActiveCombat(rollNpcInitiatives(prepBattle, () => 0.5));
+  assert.equal(activeBattle.status, "active");
+  assert.equal(activeBattle.round, 1);
+  const combatSnap = buildPlayerBattleSnapshot(activeBattle);
+  assert.equal(combatSnap.phase, "combat");
+  assert.equal(combatSnap.visible, true);
+
+  // 4. Stage 3: End Battle ("ended") -> back to Free Roam
+  const endedSnap = buildPlayerBattleSnapshot({ ...activeBattle, status: "ended" });
+  assert.equal(endedSnap.phase, "free_roam");
+  assert.equal(endedSnap.visible, false);
 });

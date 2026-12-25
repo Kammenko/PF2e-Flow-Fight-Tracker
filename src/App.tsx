@@ -9,6 +9,7 @@ import {
   MessageSquarePlus,
   Flame,
   HelpCircle,
+  Compass,
 } from "lucide-react";
 import { LOGO_URL } from "./core/constants";
 import { createDefaultFightSession, localStore } from "./core/storage";
@@ -24,6 +25,7 @@ import {
 import type {
   ActiveBattleState,
   BattleCombatant,
+  BattlePhase,
   CampaignBackupDocument,
   CharacterSheet,
   CombatEvent,
@@ -101,10 +103,12 @@ import { GmPartyPanel } from "./features/gm/GmPartyPanel";
 import { StoryboardPanel } from "./features/storyboard/StoryboardPanel";
 import { FeedbackDrawer } from "./features/feedback/FeedbackDrawer";
 import { HelpModal } from "./features/help/HelpModal";
+import { ExplorationPanel } from "./features/exploration/ExplorationPanel";
 import { BattleTrackerPanel } from "./features/battle/BattleTrackerPanel";
 import {
   advanceBattleTurn,
   applyPlayerInitiativeToBattle,
+  beginActiveCombat,
   buildPlayerBattleSnapshot,
   createBattleFromEncounter,
   monsterToCharacterSheet,
@@ -140,14 +144,15 @@ import {
   type ConsoleCommand,
 } from "./core/battleRealtimeBridge";
 
-type ActiveTab = "battle" | "combat" | "sheet" | "party" | "gm" | "flow";
+type ActiveTab = "explore" | "battle" | "combat" | "sheet" | "party" | "gm" | "flow";
 
 export function App() {
   const obr = useObrContext();
   const isGm = obr.role === "GM";
 
   const [hasHydrated, setHasHydrated] = useState(false);
-  const [activeTab, setActiveTab] = useState<ActiveTab>("combat");
+  const [activeTab, setActiveTab] = useState<ActiveTab>("battle");
+  const [postBattleNotice, setPostBattleNotice] = useState<string | null>(null);
   const [characters, setCharacters] = useState<CharacterSheet[]>([]);
   const [activeCharacterKey, setActiveCharacterKey] = useState<string>("");
   const [visualProfiles, setVisualProfiles] = useState<VisualProfile[]>([]);
@@ -744,7 +749,7 @@ export function App() {
       pendingPlayerInitiativesRef.current[payload.characterKey] = initVal;
 
       const cur = latestRef.current.activeBattle;
-      if (cur && cur.status === "active") {
+      if (cur && (cur.status === "prep" || cur.status === "active")) {
         const { battle: updated, matchedName } = applyPlayerInitiativeToBattle(cur, {
           characterKey: payload.characterKey,
           characterName: payload.characterName,
@@ -1763,6 +1768,7 @@ export function App() {
         templates: allMonsterTemplates,
         pcs: latestRef.current.characters,
         fightSessionId: freshSession.id,
+        initialStatus: "prep",
       });
 
       // Apply any player initiatives submitted right before the GM clicked Start Fight
@@ -1788,12 +1794,23 @@ export function App() {
       );
 
       persistAndSyncBattle(syncedBattle);
-      const firstNpc = syncedBattle.combatants.find((c) => c.side === "npc");
-      setActiveNpcCombatantId(firstNpc?.id ?? null);
-      setUndoToast(`Started battle "${enc.name}" (${syncedBattle.combatants.length} combatants).`);
+      setActiveNpcCombatantId(null);
+      setUndoToast(
+        `Initiated "${enc.name}" — Stage 1: Roll for Initiative! Players have been prompted.`
+      );
     },
     [allMonsterTemplates, persistAndSyncBattle]
   );
+
+  const handleBeginCombat = useCallback(() => {
+    const cur = latestRef.current.activeBattle;
+    if (!cur || cur.status !== "prep") return;
+    const started = beginActiveCombat(cur);
+    persistAndSyncBattle(started);
+    const firstTurn = started.combatants[0];
+    setActiveNpcCombatantId(firstTurn?.side === "npc" ? firstTurn.id : null);
+    setUndoToast(`Round 1 started for "${started.name}"! Combat unlocked for all players.`);
+  }, [persistAndSyncBattle]);
 
   const handleEndBattle = useCallback(() => {
     if (!latestRef.current.activeBattle) return;
@@ -2107,6 +2124,9 @@ export function App() {
             spawnPlannedUnplaced: cmd.spawnPlannedUnplaced,
           });
           break;
+        case "BEGIN_COMBAT":
+          handleBeginCombat();
+          break;
         case "UPDATE_BATTLE":
           persistAndSyncBattle(cmd.battle);
           break;
@@ -2282,6 +2302,7 @@ export function App() {
       allMonsterTemplates,
       pushAllBridgeChunks,
       handleStartEncounter,
+      handleBeginCombat,
       persistAndSyncBattle,
       handleEndBattle,
       handleAdvanceTurn,
@@ -2387,6 +2408,73 @@ export function App() {
     [obr.playerId]
   );
 
+  const effectivePlayerSnapshot = useMemo<PlayerBattleSnapshot | null>(() => {
+    if (isGm) return null;
+    if (playerBattleSnapshot) return playerBattleSnapshot;
+    if (!obr.isObrAvailable && activeBattle) {
+      return buildPlayerBattleSnapshot(activeBattle);
+    }
+    return null;
+  }, [isGm, playerBattleSnapshot, obr.isObrAvailable, activeBattle]);
+
+  const currentPhase: BattlePhase = useMemo(() => {
+    if (isGm) {
+      if (activeBattle?.status === "prep") return "initiative";
+      if (activeBattle?.status === "active") return "combat";
+      return "free_roam";
+    }
+    if (effectivePlayerSnapshot?.phase) return effectivePlayerSnapshot.phase;
+    return effectivePlayerSnapshot?.visible ? "combat" : "free_roam";
+  }, [isGm, activeBattle?.status, effectivePlayerSnapshot]);
+
+  const prevPhaseRef = useRef<BattlePhase>(currentPhase);
+  useEffect(() => {
+    const prev = prevPhaseRef.current;
+    prevPhaseRef.current = currentPhase;
+
+    if (!isGm) {
+      if (prev === "free_roam" && currentPhase === "initiative") {
+        setPostBattleNotice(null);
+        setActiveTab("battle");
+      } else if (prev === "free_roam" && currentPhase === "combat") {
+        setPostBattleNotice(null);
+        setActiveTab("battle");
+      } else if (prev !== "free_roam" && currentPhase === "free_roam") {
+        setPostBattleNotice(
+          "Battle ended — back in Exploration Mode. Need a 10-Min Rest?"
+        );
+        setActiveTab("explore");
+      }
+    }
+  }, [isGm, currentPhase]);
+
+  // Keep activeTab valid whenever role or battle phase changes
+  useEffect(() => {
+    if (isGm) {
+      if (activeTab === "explore" || activeTab === "sheet") {
+        setActiveTab("battle");
+      } else if (activeTab === "combat" && currentPhase !== "combat") {
+        setActiveTab("battle");
+      } else if (
+        activeTab === "gm" &&
+        currentPhase !== "combat" &&
+        pendingSaves.length === 0
+      ) {
+        setActiveTab("battle");
+      }
+    } else {
+      if (activeTab === "party" || activeTab === "gm" || activeTab === "flow") {
+        setActiveTab(currentPhase === "free_roam" ? "explore" : "battle");
+      } else if (activeTab === "explore" && currentPhase !== "free_roam") {
+        setActiveTab("battle");
+      } else if (activeTab === "battle" && currentPhase === "free_roam") {
+        setActiveTab("explore");
+      } else if (activeTab === "combat" && currentPhase !== "combat") {
+        setActiveTab(currentPhase === "initiative" ? "battle" : "explore");
+      }
+    }
+  }, [isGm, currentPhase, activeTab, pendingSaves.length]);
+
   const activeSessionBeatsCount = activeFightSession?.events.length ?? 0;
 
   return (
@@ -2402,6 +2490,11 @@ export function App() {
               {isGm
                 ? ` · ${obr.partyPlayers.length} player${obr.partyPlayers.length === 1 ? "" : "s"}`
                 : ""}
+              {currentPhase === "free_roam"
+                ? " · Free Roam"
+                : currentPhase === "initiative"
+                ? " · Initiative"
+                : ` · Round ${isGm ? activeBattle?.round ?? 1 : effectivePlayerSnapshot?.round ?? 1}`}
             </div>
           </div>
         </div>
@@ -2438,28 +2531,49 @@ export function App() {
       </header>
 
       <nav className="tab-bar" aria-label="Primary navigation">
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === "battle" ? "tab-active" : ""}`}
-          onClick={() => setActiveTab("battle")}
-        >
-          <Flame size={14} />
-          <span>Battle</span>
-          {(isGm ? activeBattle?.status === "active" : playerBattleSnapshot?.visible) && (
-            <span className="tab-badge">
-              R{isGm ? activeBattle?.round ?? 1 : playerBattleSnapshot?.round ?? 1}
-            </span>
-          )}
-        </button>
+        {/* Player Free Roam tab (only when no battle is initiated) */}
+        {!isGm && currentPhase === "free_roam" && (
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === "explore" ? "tab-active" : ""}`}
+            onClick={() => setActiveTab("explore")}
+          >
+            <Compass size={14} />
+            <span>Explore</span>
+          </button>
+        )}
 
-        <button
-          type="button"
-          className={`tab-btn ${activeTab === "combat" ? "tab-active" : ""}`}
-          onClick={() => setActiveTab("combat")}
-        >
-          <Swords size={14} />
-          <span>Combat</span>
-        </button>
+        {/* Battle tab: always for GM (Planner/Library/Live), only during Initiative/Combat for Players */}
+        {(isGm || currentPhase !== "free_roam") && (
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === "battle" ? "tab-active" : ""}`}
+            onClick={() => setActiveTab("battle")}
+          >
+            <Flame size={14} />
+            <span>Battle</span>
+            {currentPhase === "initiative" && (
+              <span className="tab-badge">INIT</span>
+            )}
+            {currentPhase === "combat" && (
+              <span className="tab-badge">
+                R{isGm ? activeBattle?.round ?? 1 : effectivePlayerSnapshot?.round ?? 1}
+              </span>
+            )}
+          </button>
+        )}
+
+        {/* Combat tab: ONLY available once battle enters active Combat rounds */}
+        {currentPhase === "combat" && (
+          <button
+            type="button"
+            className={`tab-btn ${activeTab === "combat" ? "tab-active" : ""}`}
+            onClick={() => setActiveTab("combat")}
+          >
+            <Swords size={14} />
+            <span>Combat</span>
+          </button>
+        )}
 
         {isGm ? (
           <button
@@ -2481,7 +2595,8 @@ export function App() {
           </button>
         )}
 
-        {isGm && (
+        {/* Saves tab: GM only during active combat or if pending saves exist */}
+        {isGm && (currentPhase === "combat" || pendingSaves.length > 0) && (
           <button
             type="button"
             className={`tab-btn ${activeTab === "gm" ? "tab-active" : ""}`}
@@ -2600,11 +2715,22 @@ export function App() {
             <span>↩ {undoToast}</span>
           </div>
         )}
+        {activeTab === "explore" && !isGm && (
+          <ExplorationPanel
+            activeCharacter={activeCharacter}
+            resources={activeResources}
+            postBattleNotice={postBattleNotice}
+            onDismissNotice={() => setPostBattleNotice(null)}
+            onOpenRestModal={() => setRestModalOpen(true)}
+            onRequestSheetFromGm={handleRequestSheetFromGm}
+          />
+        )}
+
         {activeTab === "battle" && (
           <BattleTrackerPanel
             isGm={isGm}
             activeBattle={activeBattle}
-            playerSnapshot={playerBattleSnapshot}
+            playerSnapshot={effectivePlayerSnapshot}
             encounters={plannedEncounters}
             customTemplates={monsterTemplates}
             characters={isGm ? characters : visiblePlayerSheets}
@@ -2617,6 +2743,7 @@ export function App() {
             onSaveEncounter={handleSaveEncounter}
             onDeleteEncounter={handleDeleteEncounter}
             onStartEncounter={handleStartEncounter}
+            onBeginCombat={handleBeginCombat}
             onUpdateBattle={persistAndSyncBattle}
             onEndBattle={handleEndBattle}
             onAdvanceTurn={handleAdvanceTurn}

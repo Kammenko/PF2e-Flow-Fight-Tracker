@@ -35,8 +35,8 @@ export const HELP_SECTIONS: HelpSection[] = [
         text: "Under Player Connections, assign each player their PC (and any companions), link their map token, and click Push. Players only ever see their own assigned sheet(s).",
       },
       {
-        lead: "3. GM plans or launches a fight (Battle tab)",
-        text: "Build fights ahead of time in Battle → Planner (or Import a list like '3x Goblin Warrior'), then click Start Fight to reveal/spawn tokens and share initiative.",
+        lead: "3. Free Roam → Initiative → Combat → End Battle",
+        text: "During Free Roam / exploration, players only see Explore (10-Min Rest & quick vitals) and Sheet—battle tabs stay hidden. When the GM launches a fight from Battle → Planner, players automatically enter Stage 1: Roll for Initiative! Once rolls are in, GM clicks Begin Round 1 to unlock Combat for everyone, and End Battle returns the party cleanly to Free Roam.",
       },
       {
         lead: "4. Roll IRL initiative & combat dice",

@@ -533,8 +533,11 @@ export interface PlayerBattleCombatantView {
   isDefeated: boolean;
 }
 
+export type BattlePhase = "free_roam" | "initiative" | "combat";
+
 export interface PlayerBattleSnapshot {
   visible: boolean;
+  phase?: BattlePhase;
   battleId?: string;
   name?: string;
   round?: number;

@@ -139,6 +139,7 @@ export interface BridgeEventsPayload {
 
 export type ConsoleCommand =
   | { type: "START_ENCOUNTER"; encounter: PlannedEncounter; spawnPlannedUnplaced: boolean }
+  | { type: "BEGIN_COMBAT" }
   | { type: "UPDATE_BATTLE"; battle: ActiveBattleState }
   | { type: "END_BATTLE" }
   | { type: "ADVANCE_TURN"; delta: 1 | -1 }

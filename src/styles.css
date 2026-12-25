@@ -1734,6 +1734,39 @@ body,
   border: 1px solid rgba(245, 158, 11, 0.4);
 }
 
+/* 3-Stage Battle Flow Indicator (1. Initiative -> 2. Combat -> 3. End) */
+.battle-flow-steps {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-muted);
+}
+
+.flow-step {
+  padding: 2px 7px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  background: var(--bg);
+}
+
+.flow-step-active {
+  background: rgba(245, 158, 11, 0.18);
+  border-color: rgba(245, 158, 11, 0.65);
+  color: #fde68a;
+}
+
+.flow-step-done {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(34, 197, 94, 0.45);
+  color: #86efac;
+}
+
+.flow-step-sep {
+  opacity: 0.5;
+}
+
 .battle-row-active .init-badge,
 .battle-row-active .init-input {
   background: rgba(245, 158, 11, 0.2);

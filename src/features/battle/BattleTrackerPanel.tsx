@@ -53,6 +53,7 @@ interface BattleTrackerPanelProps {
     enc: PlannedEncounter,
     opts: { spawnPlannedUnplaced: boolean }
   ) => Promise<void>;
+  onBeginCombat?: () => void;
   onUpdateBattle: (battle: ActiveBattleState) => void;
   onEndBattle: () => void;
   onAdvanceTurn: (delta: 1 | -1) => void;
@@ -98,6 +99,7 @@ export function BattleTrackerPanel({
   onSaveEncounter,
   onDeleteEncounter,
   onStartEncounter,
+  onBeginCombat,
   onUpdateBattle,
   onEndBattle,
   onAdvanceTurn,
@@ -115,7 +117,9 @@ export function BattleTrackerPanel({
   isConsoleMode = false,
 }: BattleTrackerPanelProps) {
   const [subTab, setSubTab] = useState<BattleSubTab>(
-    activeBattle?.status === "active" ? "live" : "planner"
+    activeBattle && (activeBattle.status === "prep" || activeBattle.status === "active")
+      ? "live"
+      : "planner"
   );
   const [selectedEncId, setSelectedEncId] = useState<string>(encounters[0]?.id ?? "");
   const [quickMonsterId, setQuickMonsterId] = useState<string>("");
@@ -228,6 +232,61 @@ export function BattleTrackerPanel({
       );
     };
 
+    // Stage 1 (Initiative Phase): Prompt player to roll & enter IRL Initiative
+    if (playerSnapshot?.phase === "initiative") {
+      return (
+        <div className="panel-stack">
+          <section className="card card-highlight">
+            <div className="battle-flow-steps" aria-label="Battle flow">
+              <span className="flow-step flow-step-active">1. Initiative</span>
+              <span className="flow-step-sep">→</span>
+              <span className="flow-step">2. Combat</span>
+              <span className="flow-step-sep">→</span>
+              <span className="flow-step">3. End</span>
+            </div>
+            <div className="card-header">
+              <h2 className="card-title">
+                <Swords size={15} style={{ color: "var(--accent)" }} /> Roll for
+                Initiative!
+              </h2>
+              <span className="badge badge-warn">Encounter Starting</span>
+            </div>
+            <p className="row-sub" style={{ margin: 0 }}>
+              <strong>{playerSnapshot.name || "Battle"}</strong> has been initiated. Roll
+              your physical dice and enter your total below—combat begins as soon as the
+              GM starts Round 1.
+            </p>
+          </section>
+
+          {renderPlayerInitCard()}
+
+          {playerSnapshot.combatants.length > 0 && (
+            <section className="card">
+              <div className="card-header">
+                <h3 className="card-title">Party Readiness</h3>
+                <span className="badge">
+                  {playerSnapshot.combatants.filter((c) => c.initiative !== null).length}/
+                  {playerSnapshot.combatants.length} Ready
+                </span>
+              </div>
+              <div className="list-stack">
+                {playerSnapshot.combatants.map((c) => (
+                  <div key={c.id} className="list-row">
+                    <span className="row-title">{c.name}</span>
+                    {c.initiative !== null ? (
+                      <span className="badge badge-ok">{c.initiative} ✓</span>
+                    ) : (
+                      <span className="badge">Waiting…</span>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+        </div>
+      );
+    }
+
     if (!playerSnapshot || !playerSnapshot.visible) {
       return (
         <div className="panel-stack">
@@ -240,8 +299,7 @@ export function BattleTrackerPanel({
                 : "No active battle yet."}
             </div>
             <div className="row-sub" style={{ marginTop: 4 }}>
-              You can enter your rolled initiative above anytime—it sends directly to the
-              GM. When your GM shares turn order, it appears here live.
+              When your GM shares turn order, it appears here live.
             </div>
           </div>
         </div>
@@ -396,15 +454,18 @@ export function BattleTrackerPanel({
   };
 
   const renderLiveBattle = () => {
-    if (!activeBattle || activeBattle.status !== "active") {
+    if (
+      !activeBattle ||
+      (activeBattle.status !== "active" && activeBattle.status !== "prep")
+    ) {
       return (
         <section className="card">
           <div className="empty-state" style={{ padding: "18px 10px" }}>
             <Swords size={22} style={{ marginBottom: 6, opacity: 0.75 }} />
-            <div>No active battle running.</div>
+            <div>Currently in Free Roam (no active battle).</div>
             <div className="row-sub" style={{ marginTop: 4 }}>
-              Pick a pre-planned fight from <strong>Planner</strong> and click{" "}
-              <strong>Start Fight</strong> to launch in 1 click.
+              Players are in Exploration Mode and cannot see battle tabs until you launch
+              an encounter from <strong>Planner</strong>.
             </div>
             <button
               type="button"
@@ -419,6 +480,7 @@ export function BattleTrackerPanel({
       );
     }
 
+    const isInitPhase = activeBattle.status === "prep";
     const vis = activeBattle.visibility;
     const nextHpMode =
       HP_MODE_CYCLE[
@@ -433,34 +495,76 @@ export function BattleTrackerPanel({
 
     return (
       <div className="panel-stack">
-        {/* Round & Turn Controls + GM Player Visibility Controls */}
-        <section className="card">
+        {/* Round & Turn Controls + 3-Stage Battle Flow Indicator */}
+        <section className={`card ${isInitPhase ? "card-highlight" : ""}`}>
+          <div className="battle-flow-steps" aria-label="Battle flow">
+            <span className={`flow-step ${isInitPhase ? "flow-step-active" : "flow-step-done"}`}>
+              1. Initiative
+            </span>
+            <span className="flow-step-sep">→</span>
+            <span className={`flow-step ${!isInitPhase ? "flow-step-active" : ""}`}>
+              2. Combat{!isInitPhase ? ` (R${activeBattle.round})` : ""}
+            </span>
+            <span className="flow-step-sep">→</span>
+            <span className="flow-step">3. End</span>
+          </div>
+
           <div className="card-header">
             <div>
               <h2 className="card-title">{activeBattle.name}</h2>
               <div className="row-sub">
-                Round {activeBattle.round} · {activeBattle.combatants.length} combatants
+                {isInitPhase
+                  ? `Roll for Initiative · ${activeBattle.combatants.length - missingInitCount}/${activeBattle.combatants.length} ready`
+                  : `Round ${activeBattle.round} · ${activeBattle.combatants.length} combatants`}
               </div>
             </div>
-            <div className="btn-row">
-              <button
-                type="button"
-                className="btn btn-secondary btn-xs"
-                onClick={() => onAdvanceTurn(-1)}
-                title="Previous turn"
-              >
-                <ChevronLeft size={12} />
-              </button>
-              <button
-                type="button"
-                className="btn btn-primary btn-xs"
-                onClick={() => onAdvanceTurn(1)}
-                title="Advance turn (ticks Frightened/durations & resets action economy)"
-              >
-                Next Turn <ChevronRight size={12} />
-              </button>
-            </div>
+            {isInitPhase ? (
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  onClick={onEndBattle}
+                  title="Cancel and return party to Free Roam"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-xs"
+                  onClick={() => onBeginCombat?.()}
+                  title="Sort by Initiative and begin Round 1 (unlocks Combat for players)"
+                >
+                  Begin Round 1 <ChevronRight size={12} />
+                </button>
+              </div>
+            ) : (
+              <div className="btn-row">
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  onClick={() => onAdvanceTurn(-1)}
+                  title="Previous turn"
+                >
+                  <ChevronLeft size={12} />
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-primary btn-xs"
+                  onClick={() => onAdvanceTurn(1)}
+                  title="Advance turn (ticks Frightened/durations & resets action economy)"
+                >
+                  Next Turn <ChevronRight size={12} />
+                </button>
+              </div>
+            )}
           </div>
+
+          {isInitPhase && (
+            <div className="row-sub" style={{ marginTop: -2 }}>
+              Players are prompted to enter their IRL Initiative right now (enemies stay
+              hidden until you click <strong>Begin Round 1</strong>).
+            </div>
+          )}
 
           {/* Automatic Initiative Setup Bar (disappears once everyone has an Initiative) */}
           {missingInitCount > 0 && (

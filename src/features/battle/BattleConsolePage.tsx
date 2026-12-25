@@ -52,6 +52,7 @@ import { CombatActionPanel } from "../combat/CombatActionPanel";
 import { GmSaveQueue } from "../gm/GmSaveQueue";
 import {
   advanceBattleTurn,
+  beginActiveCombat,
   createBattleFromEncounter,
   monsterToCharacterSheet,
   rollNpcInitiatives,
@@ -305,10 +306,20 @@ export function BattleConsolePage() {
       templates: allTemplates,
       pcs: characters,
       fightSessionId: createDefaultFightSession(enc.name, [], enc.setting).id,
+      initialStatus: "prep",
     });
     setActiveBattle(fresh);
     await localStore.saveActiveBattle(fresh);
     setMode("live");
+  };
+
+  const handleBeginCombat = () => {
+    if (!activeBattle) return;
+    if (isTethered) {
+      dispatchCommand({ type: "BEGIN_COMBAT" });
+    } else {
+      handleUpdateBattle(beginActiveCombat(activeBattle));
+    }
   };
 
   const handleUpdateBattle = (battle: ActiveBattleState) => {
@@ -478,6 +489,21 @@ export function BattleConsolePage() {
           </button>
         </div>
 
+        {activeBattle?.status === "prep" && (
+          <div className="console-turn-controls">
+            <span className="row-title">
+              {activeBattle.name} · <strong>Initiative Phase</strong>
+            </span>
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              onClick={handleBeginCombat}
+            >
+              Begin Round 1 <ChevronRight size={12} />
+            </button>
+          </div>
+        )}
+
         {activeBattle?.status === "active" && (
           <div className="console-turn-controls">
             <span className="row-title">
@@ -634,6 +660,7 @@ export function BattleConsolePage() {
               onSaveEncounter={handleSaveEncounter}
               onDeleteEncounter={handleDeleteEncounter}
               onStartEncounter={handleStartEncounter}
+              onBeginCombat={handleBeginCombat}
               onUpdateBattle={handleUpdateBattle}
               onEndBattle={() =>
                 isTethered
