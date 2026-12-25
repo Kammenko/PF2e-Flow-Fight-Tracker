@@ -85,6 +85,11 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     baseRank: 1,
     damageType: "mental",
     traits: ["Concentrate", "Emotion", "Fear", "Manipulate", "Mental"],
+    conditionsByDegree: {
+      success: ["Frightened 1"],
+      fail: ["Frightened 2"],
+      crit_fail: ["Frightened 3", "Fleeing (1 rd)"],
+    },
     description:
       "30-ft range · 1 target (up to 5 at Rank 3) · Will: Frightened 1 / 2 / 3 + Fleeing.",
   },
@@ -119,6 +124,10 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     baseRank: 1,
     damageType: "mental",
     traits: ["Aura", "Concentrate", "Manipulate", "Mental"],
+    conditionsByDegree: {
+      fail: ["Bane (10 rds)"],
+      crit_fail: ["Bane (10 rds)"],
+    },
     description: "10-ft emanation · Enemies take -1 status to attacks on failed Will save.",
   },
   heal: {
@@ -318,6 +327,14 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     heightenDice: "1d12",
     damageType: "electricity",
     traits: ["Air", "Concentrate", "Electricity", "Focus", "Manipulate"],
+    conditionsByDegree: {
+      fail: ["Clumsy 2 (1 rd)"],
+      crit_fail: ["Clumsy 2 (1 rd)"],
+    },
+    persistentDamageByDegree: {
+      fail: [{ formula: "1d4", damageType: "Electricity", flatCheckDc: 15 }],
+      crit_fail: [{ formula: "2d4", damageType: "Electricity", flatCheckDc: 15 }],
+    },
     description: "30-ft range · 1 target · Basic Reflex + Clumsy 2 & persistent electricity on fail.",
   },
 
@@ -334,6 +351,10 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     heightenDice: "2d4",
     damageType: "cold",
     traits: ["Cold", "Concentrate", "Manipulate"],
+    conditionsByDegree: {
+      fail: ["Speed -5 ft (2 rds)"],
+      crit_fail: ["Speed -10 ft (2 rds)"],
+    },
     description: "15-ft cone · Basic Reflex · Fail: -5ft Speed (Crit Fail -10ft) for 2 rounds.",
   },
   "grim tendrils": {
@@ -348,6 +369,10 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     heightenDice: "2d4",
     damageType: "void",
     traits: ["Concentrate", "Manipulate", "Void"],
+    persistentDamageByDegree: {
+      fail: [{ formula: "1", damageType: "Bleed", flatCheckDc: 15 }],
+      crit_fail: [{ formula: "2", damageType: "Bleed", flatCheckDc: 15 }],
+    },
     description: "30-ft line · Basic Fortitude · Fail adds persistent bleed.",
   },
   "inner radiance torrent": {
@@ -366,6 +391,9 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     heightenDice: "2d4",
     damageType: "force",
     traits: ["Concentrate", "Force", "Light", "Manipulate"],
+    conditionsByDegree: {
+      crit_fail: ["Blinded (1 rd)"],
+    },
     description: "60-ft (or 120-ft charged) line of force · Basic Reflex + Blinded on crit fail.",
   },
   "noise blast": {
@@ -380,6 +408,10 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     heightenDice: "1d10",
     damageType: "sonic",
     traits: ["Concentrate", "Manipulate", "Sonic"],
+    conditionsByDegree: {
+      fail: ["Deafened (10 rds)"],
+      crit_fail: ["Deafened (10 rds)", "Stunned 1"],
+    },
     description: "30-ft range · 10-ft burst · Basic Fortitude + Deafened/Stunned on fail.",
   },
   "sound burst": {
@@ -394,6 +426,10 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     heightenDice: "1d10",
     damageType: "sonic",
     traits: ["Concentrate", "Manipulate", "Sonic"],
+    conditionsByDegree: {
+      fail: ["Deafened (10 rds)"],
+      crit_fail: ["Deafened (10 rds)", "Stunned 1"],
+    },
     description: "Legacy name for Noise Blast · 10-ft burst · Basic Fortitude.",
   },
   "divine wrath": {
@@ -408,6 +444,10 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     heightenDice: "1d10",
     damageType: "spirit",
     traits: ["Concentrate", "Manipulate", "Sanctified", "Spirit"],
+    conditionsByDegree: {
+      fail: ["Sickened 1"],
+      crit_fail: ["Sickened 2", "Slowed 1 (1 rd)"],
+    },
     description: "120-ft range · 20-ft burst · Basic Fortitude + Sickened on fail.",
   },
   "howling blizzard": {
@@ -463,6 +503,10 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     baseRank: 1,
     damageType: "status",
     traits: ["Concentrate", "Manipulate"],
+    conditionsByDegree: {
+      fail: ["Prone"],
+      crit_fail: ["Prone"],
+    },
     description: "30-ft range · 4 contiguous 5-ft squares · Reflex or fall Prone.",
   },
   web: {
@@ -473,6 +517,10 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     baseRank: 2,
     damageType: "status",
     traits: ["Concentrate", "Manipulate"],
+    conditionsByDegree: {
+      fail: ["Immobilized"],
+      crit_fail: ["Restrained"],
+    },
     description: "30-ft range · 10-ft burst · Difficult terrain + Immobilized on fail.",
   },
   mist: {
@@ -492,6 +540,11 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     baseRank: 3,
     damageType: "status",
     traits: ["Concentrate", "Manipulate"],
+    conditionsByDegree: {
+      success: ["Slowed 1 (1 rd)"],
+      fail: ["Slowed 1 (10 rds)"],
+      crit_fail: ["Slowed 2 (10 rds)"],
+    },
     description: "30-ft range · 1 target (10 at Rank 6) · Fortitude: Slowed 1 / 2.",
   },
   "force barrage": {
@@ -514,6 +567,9 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     heightenDice: "1d4",
     damageType: "fire",
     traits: ["Attack", "Cantrip", "Concentrate", "Fire", "Manipulate"],
+    persistentDamageByDegree: {
+      crit_success: [{ formula: "1d4", damageType: "Fire", flatCheckDc: 15 }],
+    },
     description: "30-ft ranged (d4) or melee (d6) spell attack + persistent fire on crit.",
   },
   "ray of frost": {
@@ -526,6 +582,9 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     heightenDice: "1d4",
     damageType: "cold",
     traits: ["Attack", "Cantrip", "Cold", "Concentrate", "Manipulate"],
+    conditionsByDegree: {
+      crit_success: ["Speed -10 ft (1 rd)"],
+    },
     description: "120-ft ranged spell attack · Crit imposes -10ft Speed.",
   },
   frostbite: {
@@ -539,6 +598,9 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     heightenDice: "1d4",
     damageType: "cold",
     traits: ["Cantrip", "Cold", "Concentrate", "Manipulate"],
+    conditionsByDegree: {
+      crit_fail: ["Weakness 1 Bludgeoning (1 rd)"],
+    },
     description: "60-ft range · 1 target · Basic Fortitude + Weakness 1 bludgeoning on crit fail.",
   },
   "telekinetic projectile": {
@@ -575,6 +637,9 @@ export const PF2E_SPELL_DICT: Record<string, SpellDictEntry> = {
     heightenDice: "1d6",
     damageType: "slashing",
     traits: ["Attack", "Cantrip", "Concentrate", "Manipulate", "Morph"],
+    persistentDamageByDegree: {
+      crit_success: [{ formula: "1d4", damageType: "Bleed", flatCheckDc: 15 }],
+    },
     description: "Touch melee spell attack · Adds persistent bleed on crit.",
   },
   shield: {

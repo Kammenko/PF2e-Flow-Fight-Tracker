@@ -16,6 +16,12 @@ export interface SpellActionVariant {
   damageNote?: string;
 }
 
+export interface PersistentDamageSpec {
+  formula: string;
+  damageType: string;
+  flatCheckDc?: number;
+}
+
 export interface SpellDictEntry {
   name?: string;
   actions?: string;
@@ -29,6 +35,8 @@ export interface SpellDictEntry {
   heightenDice?: string;
   damageType?: string;
   traits?: string[];
+  conditionsByDegree?: Partial<Record<DegreeOfSuccess, string[]>>;
+  persistentDamageByDegree?: Partial<Record<DegreeOfSuccess, PersistentDamageSpec[]>>;
   description?: string;
   aonUrl?: string;
   isCustom?: boolean;
@@ -217,7 +225,10 @@ export interface SaveTargetOutcome {
   tokenName: string;
   degree: DegreeOfSuccess;
   damage?: number;
+  rawDamage?: number;
+  iwrNote?: string;
   condition?: string;
+  persistentDamage?: PersistentDamageSpec[];
 }
 
 export interface SaveRequestPayload {
@@ -265,6 +276,9 @@ export interface CombatEvent {
   saveType?: SaveType;
   saveDc?: number;
   conditions?: string[];
+  persistentDamage?: PersistentDamageSpec[];
+  iwrSummary?: string;
+  attackTraits?: string[];
   notes?: string;
   spatialSummary?: AoeSpatialSummary;
   saveOutcomes?: SaveTargetOutcome[];
@@ -453,6 +467,8 @@ export interface BattleVisibilitySettings {
   playerMonsterHp: PlayerHpVisibility;
   showMapOverlaysToPlayers: boolean;
   showGmMapOverlays: boolean;
+  /** Defaults to true when undefined: automatically applies strikes, spells, IWR & conditions to Battle Tracker */
+  autoApplyCombatOutcomes?: boolean;
 }
 
 export interface BattleCombatant {

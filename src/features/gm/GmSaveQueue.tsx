@@ -1,15 +1,23 @@
 import { useState } from "react";
-import { ShieldAlert, Check, Trash2, Undo2 } from "lucide-react";
+import { ShieldAlert, Check, Trash2, Undo2, Sparkles } from "lucide-react";
 import { DEGREE_META } from "../../core/constants";
 import type {
+  ActiveBattleState,
+  BattleCombatant,
   DegreeOfSuccess,
+  MonsterTemplate,
+  PersistentDamageSpec,
   SaveRequestPayload,
   SaveTargetOutcome,
 } from "../../core/types";
+import { lookupSpellMetadata } from "../pathbuilder/spellDict";
+import { calculateIwrDamage } from "../battle/damageAutomation";
 import { HpMathBar } from "../combat/HpMathBar";
 
 interface GmSaveQueueProps {
   pendingSaves: SaveRequestPayload[];
+  activeBattle?: ActiveBattleState | null;
+  monsterTemplates?: MonsterTemplate[];
   onResolveSave: (request: SaveRequestPayload, outcomes: SaveTargetOutcome[]) => void;
   onDismissSave: (requestId: string) => void;
   onApplyOutcomeToBattle?: (params: {
@@ -28,31 +36,60 @@ const SAVE_DEGREES: DegreeOfSuccess[] = ["crit_success", "success", "fail", "cri
 interface DraftTargetState {
   degree?: DegreeOfSuccess;
   damage: string;
+  rawDamage?: number;
+  iwrNote?: string;
   condition: string;
+  persistentDamage?: PersistentDamageSpec[];
 }
 
-function defaultDamageForDegree(
+function defaultBasicSaveDamage(
   baseDamage: number | undefined,
-  degree: DegreeOfSuccess
-): string {
-  if (baseDamage === undefined) return "";
+  degree: DegreeOfSuccess,
+  isBasicSave: boolean
+): number | undefined {
+  if (baseDamage === undefined) return undefined;
+  if (!isBasicSave) {
+    return degree === "fail" || degree === "crit_fail" ? baseDamage : 0;
+  }
   switch (degree) {
     case "crit_success":
-      return "0";
+      return 0;
     case "success":
-      return String(Math.floor(baseDamage / 2));
+      return Math.floor(baseDamage / 2);
     case "fail":
-      return String(baseDamage);
+      return baseDamage;
     case "crit_fail":
-      return String(baseDamage * 2);
+      return baseDamage * 2;
   }
+}
+
+function findBattleCombatantForTarget(
+  battle: ActiveBattleState | null | undefined,
+  tokenId: string,
+  tokenName: string
+): BattleCombatant | undefined {
+  if (!battle) return undefined;
+  const byToken = battle.combatants.find((c) => c.linkedTokenId === tokenId);
+  if (byToken) return byToken;
+  const lower = tokenName.trim().toLowerCase();
+  return battle.combatants.find((c) => c.name.trim().toLowerCase() === lower);
+}
+
+function formatIwrHint(tpl?: MonsterTemplate): string | null {
+  if (!tpl) return null;
+  const parts: string[] = [];
+  if (tpl.immunities?.length) parts.push(`Imm: ${tpl.immunities.join(", ")}`);
+  if (tpl.weaknesses?.length) parts.push(`Weak: ${tpl.weaknesses.join(", ")}`);
+  if (tpl.resistances?.length) parts.push(`Res: ${tpl.resistances.join(", ")}`);
+  return parts.length > 0 ? parts.join(" · ") : null;
 }
 
 export function GmSaveQueue({
   pendingSaves,
+  activeBattle = null,
+  monsterTemplates = [],
   onResolveSave,
   onDismissSave,
-  onApplyOutcomeToBattle,
   canUndo = false,
   undoLabel,
   onUndo,
@@ -60,7 +97,11 @@ export function GmSaveQueue({
   const [drafts, setDrafts] = useState<Record<string, Record<string, DraftTargetState>>>(
     {}
   );
-  const [appliedTargets, setAppliedTargets] = useState<Record<string, boolean>>({});
+
+  const tplById = new Map(monsterTemplates.map((t) => [t.id, t]));
+  const autoApplyActive =
+    activeBattle?.status === "active" &&
+    activeBattle.visibility.autoApplyCombatOutcomes !== false;
 
   const getDraft = (
     requestId: string,
@@ -99,6 +140,57 @@ export function GmSaveQueue({
     });
   };
 
+  const handlePickDegree = (
+    req: SaveRequestPayload,
+    target: { tokenId: string; tokenName: string },
+    deg: DegreeOfSuccess,
+    template?: MonsterTemplate
+  ) => {
+    const spellMeta = lookupSpellMetadata(req.spellName);
+    const isBasic = spellMeta?.isBasicSave !== false;
+    const scaledRaw = defaultBasicSaveDamage(req.rolledDamage, deg, isBasic);
+
+    let damageStr = "";
+    let iwrNote: string | undefined;
+    if (scaledRaw !== undefined) {
+      const iwr = calculateIwrDamage({
+        rawDamage: scaledRaw,
+        damageType: req.damageType ?? spellMeta?.damageType,
+        traits: [...(spellMeta?.traits ?? []), "area"],
+        immunities: template?.immunities,
+        resistances: template?.resistances,
+        weaknesses: template?.weaknesses,
+      });
+      damageStr = String(iwr.finalDamage);
+      iwrNote = iwr.breakdown;
+    }
+
+    const autoConds = spellMeta?.conditionsByDegree?.[deg] ?? [];
+    const autoPersistent = spellMeta?.persistentDamageByDegree?.[deg] ?? [];
+    const persistentLabels = autoPersistent.map(
+      (p) => `${p.formula} ${p.damageType} persistent`
+    );
+    const conditionText = autoConds.join(", ");
+
+    updateDraft(
+      req.id,
+      target.tokenId,
+      {
+        degree: deg,
+        damage: damageStr,
+        rawDamage: scaledRaw,
+        iwrNote:
+          iwrNote ||
+          (persistentLabels.length > 0
+            ? `Auto-adds ${persistentLabels.join(", ")}`
+            : undefined),
+        condition: conditionText,
+        persistentDamage: autoPersistent.length > 0 ? autoPersistent : undefined,
+      },
+      req.rolledDamage
+    );
+  };
+
   const handleFinalize = (req: SaveRequestPayload) => {
     const outcomes: SaveTargetOutcome[] = req.targets.map((target) => {
       const d = getDraft(req.id, target.tokenId, req.rolledDamage);
@@ -109,7 +201,10 @@ export function GmSaveQueue({
         degree: d.degree ?? "fail",
         damage:
           parsedDmg !== undefined && !Number.isNaN(parsedDmg) ? parsedDmg : undefined,
+        rawDamage: d.rawDamage,
+        iwrNote: d.iwrNote,
         condition: d.condition.trim() || undefined,
+        persistentDamage: d.persistentDamage,
       };
     });
     onResolveSave(req, outcomes);
@@ -140,8 +235,8 @@ export function GmSaveQueue({
           <ShieldAlert size={20} style={{ marginBottom: 6, opacity: 0.7 }} />
           <div>No pending save requests.</div>
           <div className="row-sub" style={{ marginTop: 4 }}>
-            When a player casts an AoE spell on the map, caught tokens appear here for IRL
-            GM save resolution.
+            When a player casts an AoE spell on the map, caught tokens appear here with
+            automatic IWR damage &amp; spell conditions.
           </div>
         </div>
       </div>
@@ -204,51 +299,35 @@ export function GmSaveQueue({
               <div className="save-target-list">
                 {req.targets.map((target) => {
                   const state = getDraft(req.id, target.tokenId, req.rolledDamage);
+                  const combatant = findBattleCombatantForTarget(
+                    activeBattle,
+                    target.tokenId,
+                    target.tokenName
+                  );
+                  const template = combatant?.monsterTemplateId
+                    ? tplById.get(combatant.monsterTemplateId)
+                    : undefined;
+                  const iwrHint = formatIwrHint(template);
+
                   return (
                     <div key={target.tokenId} className="save-target-card">
                       <div className="card-header">
-                        <div className="row-title">{target.tokenName}</div>
-                        {onApplyOutcomeToBattle &&
-                          (state.damage.trim() || state.condition.trim()) && (() => {
-                            const applyKey = `${req.id}:${target.tokenId}`;
-                            const isApplied = Boolean(appliedTargets[applyKey]);
-                            const parsedDmg = state.damage.trim()
-                              ? Number(state.damage)
-                              : undefined;
-                            const safeDmg =
-                              parsedDmg !== undefined && Number.isFinite(parsedDmg)
-                                ? parsedDmg
-                                : undefined;
-                            const conds = state.condition
-                              .split(",")
-                              .map((s) => s.trim())
-                              .filter(Boolean);
-                            return (
-                              <button
-                                type="button"
-                                className={`btn btn-xs ${
-                                  isApplied ? "btn-ghost" : "btn-secondary"
-                                }`}
-                                disabled={isApplied}
-                                onClick={() => {
-                                  onApplyOutcomeToBattle({
-                                    tokenId: target.tokenId,
-                                    targetName: target.tokenName,
-                                    damage: safeDmg,
-                                    conditions: conds.length > 0 ? conds : undefined,
-                                  });
-                                  setAppliedTargets((prev) => ({
-                                    ...prev,
-                                    [applyKey]: true,
-                                  }));
-                                }}
-                                title="Apply damage & condition to this target in the Battle Tracker"
-                              >
-                                {isApplied ? "Applied ✓" : "Apply"}
-                              </button>
-                            );
-                          })()}
+                        <div className="row-title">
+                          {target.tokenName}
+                          {combatant && (
+                            <span className="row-sub" style={{ marginLeft: 6 }}>
+                              HP {combatant.currentHp}/{combatant.maxHp}
+                            </span>
+                          )}
+                        </div>
                       </div>
+
+                      {iwrHint && (
+                        <div className="row-sub" style={{ color: "#fde68a", fontSize: 11 }}>
+                          {iwrHint}
+                        </div>
+                      )}
+
                       <div className="save-degree-row">
                         {SAVE_DEGREES.map((deg) => (
                           <button
@@ -258,34 +337,33 @@ export function GmSaveQueue({
                               state.degree === deg ? "is-selected" : ""
                             }`}
                             onClick={() =>
-                              updateDraft(
-                                req.id,
-                                target.tokenId,
-                                {
-                                  degree: deg,
-                                  damage: defaultDamageForDegree(req.rolledDamage, deg),
-                                },
-                                req.rolledDamage
-                              )
+                              handlePickDegree(req, target, deg, template)
                             }
                           >
                             {DEGREE_META[deg].saveLabel}
                           </button>
                         ))}
                       </div>
+
+                      {state.iwrNote && (
+                        <div className="row-sub" style={{ color: "#86efac", fontSize: 11 }}>
+                          <Sparkles size={10} /> {state.iwrNote}
+                        </div>
+                      )}
+
                       <div className="stack-xs">
                         <div className="two-col">
                           <input
                             className="input input-xs"
                             type="number"
                             min={0}
-                            placeholder="Damage taken"
+                            placeholder="Final damage"
                             value={state.damage}
                             onChange={(e) =>
                               updateDraft(
                                 req.id,
                                 target.tokenId,
-                                { damage: e.target.value },
+                                { damage: e.target.value, iwrNote: undefined },
                                 req.rolledDamage
                               )
                             }
@@ -293,7 +371,7 @@ export function GmSaveQueue({
                           <input
                             className="input input-xs"
                             type="text"
-                            placeholder="Condition (e.g. Frightened 2)"
+                            placeholder="Condition (auto-filled)"
                             value={state.condition}
                             onChange={(e) =>
                               updateDraft(
@@ -311,7 +389,7 @@ export function GmSaveQueue({
                             updateDraft(
                               req.id,
                               target.tokenId,
-                              { damage: next },
+                              { damage: next, iwrNote: undefined },
                               req.rolledDamage
                             )
                           }
@@ -330,7 +408,10 @@ export function GmSaveQueue({
               disabled={!allPicked}
               onClick={() => handleFinalize(req)}
             >
-              <Check size={14} /> Log Resolved Saves
+              <Check size={14} />{" "}
+              {autoApplyActive && req.targets.length > 0
+                ? "Resolve & Auto-Apply All to Battle"
+                : "Log Resolved Saves"}
             </button>
           </section>
         );

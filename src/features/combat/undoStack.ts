@@ -1,4 +1,5 @@
 import type {
+  ActiveBattleState,
   CharacterSheet,
   SaveRequestPayload,
   SessionResources,
@@ -15,6 +16,7 @@ export interface UndoEntry {
   previousTurnEconomy?: TurnEconomyState;
   previousResources?: SessionResources;
   previousCharacter?: CharacterSheet;
+  previousBattle?: ActiveBattleState | null;
   restoredPendingSave?: SaveRequestPayload;
 }
 

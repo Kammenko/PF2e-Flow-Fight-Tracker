@@ -158,8 +158,12 @@ export const HELP_SECTIONS: HelpSection[] = [
         text: "Click Import in Planner to upload a .encounter.json file OR paste plain text like 'Crypt Ambush' on line 1 followed by '3x Goblin Warrior, 1x Goblin Pyro'. Unknown creatures get automatic editable placeholder statblocks.",
       },
       {
+        lead: "Automatic IWR, Conditions & Zero-Click Resolution",
+        text: "With Auto-Apply: On (default in Battle → Controls & Visibility), every player or GM hit automatically calculates monster Immunities (0 dmg), Weaknesses (+W), and Resistances (−R, respecting exceptions like silver/force), deducts HP, applies spell/tactical/monster conditions (Fear, Slow, Grease, Grab, Knockdown, persistent bleed/fire), updates map HP bars, and syncs PC Dying/Wounded—all reversible with Ctrl+Z.",
+      },
+      {
         lead: "Pilot NPCs & Apply Outcomes",
-        text: "Click Act on any NPC in Battle to pilot it directly in Combat—complete with Strikes, Agile MAP, Monster Defenses, clickable Special Abilities, and an Apply to Target button that deducts HP and adds conditions right in the Battle Tracker.",
+        text: "Click Act on any NPC in Battle to pilot it directly in Combat—complete with Strikes, Agile MAP, Monster Defenses, clickable Special Abilities, and automatic on-hit monster effects (like Grab, Knockdown, or persistent bleed).",
       },
       {
         lead: "Player Privacy & Map Overlays",
@@ -189,7 +193,7 @@ export const HELP_SECTIONS: HelpSection[] = [
       },
       {
         lead: "GM Pending Saves Queue (Saves tab)",
-        text: "When a player drops an AoE spell, all caught tokens appear on a card with Save DC and rolled damage. Tap Crit Pass (0×), Pass (½×), Fail (1×), or Crit Fail (2×) per target, adjust damage/conditions if needed, and click Resolve & Apply.",
+        text: "When a player drops an AoE spell, caught tokens appear with Save DC, rolled damage, and GM-only IWR hints. Tapping Crit Pass / Pass / Fail / Crit Fail auto-calculates basic save scaling + monster Immunity/Weakness/Resistance AND auto-fills spell conditions/persistent damage (e.g. Fear → Frightened 1/2/3 + Fleeing, Grease → Prone, Slow → Slowed 1/2). Clicking Resolve & Auto-Apply All updates every combatant at once.",
       },
       {
         lead: "Party 10-Min Rest & Daily Prep",

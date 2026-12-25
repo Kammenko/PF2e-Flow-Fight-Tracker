@@ -401,6 +401,21 @@ export function BattleTrackerPanel({
                 >
                   Map Chips: {vis.showMapOverlaysToPlayers ? "On" : "Off"}
                 </button>
+                <button
+                  type="button"
+                  className={`cond-chip ${
+                    vis.autoApplyCombatOutcomes !== false ? "cond-chip-active" : ""
+                  }`}
+                  onClick={() =>
+                    updateVisibility({
+                      autoApplyCombatOutcomes:
+                        vis.autoApplyCombatOutcomes === false ? true : false,
+                    })
+                  }
+                  title="Automatically apply incoming Strikes, Spells, PF2e IWR & Conditions to Battle combatants"
+                >
+                  Auto-Apply: {vis.autoApplyCombatOutcomes !== false ? "On" : "Off"}
+                </button>
               </div>
 
               <div className="card-header" style={{ flexWrap: "wrap", gap: 4 }}>
@@ -617,6 +632,27 @@ export function BattleTrackerPanel({
                       style={{ width: `${hpPct}%` }}
                     />
                   </div>
+
+                  {/* Subtle GM-only IWR Defense Hint for NPCs */}
+                  {c.side === "npc" &&
+                    c.monsterTemplateId &&
+                    (() => {
+                      const tpl = allTemplates.find((t) => t.id === c.monsterTemplateId);
+                      if (!tpl) return null;
+                      const iwrParts: string[] = [];
+                      if (tpl.immunities?.length)
+                        iwrParts.push(`Imm: ${tpl.immunities.slice(0, 3).join(", ")}`);
+                      if (tpl.weaknesses?.length)
+                        iwrParts.push(`Weak: ${tpl.weaknesses.join(", ")}`);
+                      if (tpl.resistances?.length)
+                        iwrParts.push(`Res: ${tpl.resistances.join(", ")}`);
+                      if (iwrParts.length === 0) return null;
+                      return (
+                        <div className="row-sub" style={{ marginTop: 3, fontSize: 10.5, color: "#fde68a" }}>
+                          {iwrParts.join(" · ")}
+                        </div>
+                      );
+                    })()}
 
                   {/* Token Link / Spawn Row (for unplaced NPCs) */}
                   {c.side === "npc" && !c.linkedTokenId && (

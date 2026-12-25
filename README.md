@@ -97,6 +97,7 @@ Open the **Battle** tab as the GM for a complete PF2e Grimoire-style encounter s
   - Build named fights ahead of time with automatic PF2e **Threat XP** badges (`Trivial` → `Extreme`).
   - Capture existing hidden or visible map tokens, click **Pin Spot** to store `(x, y)` map coordinates for auto-spawning, or leave monsters unplaced.
   - **Import / Export:** Click **Import** to load portable `pf2e-flow-encounter/v1` `.json` files OR paste plain-text lists (`Crypt Ambush` / `3x Goblin Warrior, 1x Goblin Pyro` — unknown creatures automatically create editable placeholder statblocks). Click **Export** to save any encounter with bundled custom monsters.
+- **Automatic Combat Resolution (PF2e IWR + Auto-Conditions):** With **Auto-Apply: On** (default in **Battle → Controls & Visibility**), incoming Player and GM strikes, spells, tactical actions, and monster on-hit effects (`plus Grab`, `plus Knockdown`, `persistent bleed`) automatically calculate monster **Immunities (`0 dmg`) → highest Weakness (`+W`) → highest Resistance (`−R`, respecting `(except silver/force/ghost touch)`)**, apply HP changes, attach spell/save conditions & persistent damage, update PC Dying/Wounded and map overlays, and support full **`Ctrl+Z` Undo**—so the GM can focus on the story instead of combat math.
 - **1-Click Start Fight & Live Controls (`Battle → Live`):**
   - Reveals hidden pre-linked tokens, optionally spawns pinned/unplaced monsters (generating crisp SVG monogram tokens when no image URL is set), creates a linked `FightSession`, and starts Round 1 immediately.
   - Click **Act** on any NPC row to pilot it in the **Combat** tab with full Strikes, Agile MAP, Monster Defenses, clickable Special Abilities, and a 1-click **Apply to Target** outcome button.
@@ -111,7 +112,7 @@ Open the **Battle** tab as the GM for a complete PF2e Grimoire-style encounter s
 
 - **Centralized Party Roster (`Party` tab):** Import PCs via URL, JSON file, or Paste, and create custom Pets/Companions/Familiars/Eidolons. Expand **Sheet Library** to edit sheet types or refresh URL-linked sheets after level-ups (`VisualProfile`, linked tokens, and resources persist automatically).
 - **Party Rest & Daily Prep:** Expand **Party Rest & Daily Prep** in `Party` to apply a 10-minute rest across the entire party or run **Daily Prep (All)** (full HP, all spell slots & focus points, clears Wounded/Dying, resets Hero Points to `1`).
-- **Pending Saves Queue (`Saves` tab):** Incoming player AoE casts appear with Save DC, rolled damage, and every caught token. Tap **`Crit Pass` (0×)**, **`Pass` (½×)**, **`Fail` (1×)**, or **`Crit Fail` (2×)** per target with optional damage/condition overrides, and apply outcomes straight to the live Battle Tracker.
+- **Pending Saves Queue (`Saves` tab):** Incoming player AoE casts appear with Save DC, rolled damage, and GM-only IWR hints. Tapping **`Crit Pass`**, **`Pass`**, **`Fail`**, or **`Crit Fail`** per target automatically calculates basic save scaling + PF2e Immunity/Weakness/Resistance adjustments and pre-fills spell conditions & persistent damage (*Fear* → `Frightened 1/2/3 + Fleeing`, *Slow* → `Slowed 1/2`, *Grease* → `Prone`, *Tempest Surge* → `Clumsy 2 + persistent electricity`, *Divine Wrath* → `Sickened 1/2`, etc.). Clicking **Resolve & Auto-Apply All to Battle** updates every caught combatant in one click.
 
 ---
 

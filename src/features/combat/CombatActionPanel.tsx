@@ -62,6 +62,7 @@ import {
   type TokenFootprint,
 } from "../aoe/pf2eGrid";
 import { broadcastCastFlash, broadcastSaveRequested } from "../obr/broadcast";
+import { parseAttackEffectNote } from "../battle/damageAutomation";
 import { ConditionChips } from "./ConditionChips";
 import { FightSessionBar } from "./FightSessionBar";
 import { HpMathBar } from "./HpMathBar";
@@ -584,10 +585,22 @@ export function CombatActionPanel({
         ? weapon?.display || customActionName.trim() || "Unarmed Strike"
         : customActionName.trim() || "Spell Attack";
     let conditions: string[] | undefined;
+    let persistentDamage: CombatEvent["persistentDamage"];
+    let attackTraits: string[] | undefined;
+    let resolvedSaveType: CombatEvent["saveType"];
     let combinedNotes = notes.trim();
     let updatedSheet = activeCharacter;
     const effectiveIsReaction =
       isReaction || selectedFeatAction?.actions === "reaction";
+
+    const pushConditions = (list?: string[]) => {
+      if (!list || list.length === 0) return;
+      conditions = conditions ? [...conditions, ...list] : [...list];
+    };
+    const pushPersistent = (list?: CombatEvent["persistentDamage"]) => {
+      if (!list || list.length === 0) return;
+      persistentDamage = persistentDamage ? [...persistentDamage, ...list] : [...list];
+    };
 
     // Auto-detected PF2e Feat / Class Feature Attack overrides (e.g. Exacting Strike, Vicious Swing, Flurry of Blows)
     if (selectedFeatAction) {
@@ -595,10 +608,7 @@ export function CombatActionPanel({
       actionName = weapon?.display
         ? `${selectedFeatAction.name} (${weapon.display})`
         : selectedFeatAction.name;
-      const featConds = selectedFeatAction.conditionsByDegree?.[degree];
-      if (featConds && featConds.length > 0) {
-        conditions = [...featConds];
-      }
+      pushConditions(selectedFeatAction.conditionsByDegree?.[degree]);
       if (
         selectedFeatAction.skipMapOnMiss &&
         (degree === "fail" || degree === "crit_fail")
@@ -609,10 +619,7 @@ export function CombatActionPanel({
     } else if (selectedTactical) {
       kind = "tactical_action";
       actionName = selectedTactical.label;
-      const autoConds = selectedTactical.targetConditionsByDegree[degree];
-      if (autoConds && autoConds.length > 0) {
-        conditions = [...autoConds];
-      }
+      pushConditions(selectedTactical.targetConditionsByDegree[degree]);
       const autoNote = selectedTactical.selfNoteByDegree?.[degree];
       if (autoNote) {
         combinedNotes = combinedNotes ? `${combinedNotes} · ${autoNote}` : autoNote;
@@ -640,6 +647,36 @@ export function CombatActionPanel({
       }
     }
 
+    // Auto-extract spell conditions, persistent damage, traits & save type (single-target spells)
+    if (mode === "spell_attack" && !selectedTactical && spellAttackMeta) {
+      resolvedSaveType = spellAttackMeta.save;
+      attackTraits = spellAttackMeta.traits;
+      pushConditions(spellAttackMeta.conditionsByDegree?.[degree]);
+      pushPersistent(spellAttackMeta.persistentDamageByDegree?.[degree]);
+    }
+
+    // Auto-extract weapon traits & monster strike on-hit effects (e.g. "plus Grab", "plus Knockdown", persistent bleed)
+    if (mode === "weapon" && weapon) {
+      if (weapon.traits?.length) {
+        attackTraits = [...weapon.traits];
+      }
+      if (
+        monsterContext &&
+        (degree === "success" || degree === "crit_success")
+      ) {
+        const matchedMonsterAtk = monsterContext.template.attacks.find(
+          (a) =>
+            `m-${a.id}` === weapon.id ||
+            a.name.trim().toLowerCase() === weapon.name.trim().toLowerCase()
+        );
+        if (matchedMonsterAtk?.effectNote) {
+          const parsedEffect = parseAttackEffectNote(matchedMonsterAtk.effectNote);
+          pushConditions(parsedEffect.conditions);
+          pushPersistent(parsedEffect.persistentDamage);
+        }
+      }
+    }
+
     const selectedWeaponObj = readyWeapons.find((w) => w.id === selectedWeaponId);
     const isFlankingStrike =
       mode === "weapon" &&
@@ -652,13 +689,15 @@ export function CombatActionPanel({
         ? `Flanked with ${flankStatus.allyName} (Off-Guard -2 AC)`
         : "Flanked (Off-Guard -2 AC)";
       combinedNotes = combinedNotes ? `${combinedNotes} · ${flankNote}` : flankNote;
-      conditions = conditions ? [...conditions, "Flanked"] : ["Flanked"];
+      pushConditions(["Flanked"]);
     }
 
     const actorConditions = getEffectiveConditions(updatedSheet);
     const movementContext = pendingMovement?.summary;
     const resolvedDamageType =
-      mode === "weapon" ? weapon?.damageType || damageType : damageType;
+      mode === "weapon"
+        ? weapon?.damageType || damageType
+        : spellAttackMeta?.damageType || damageType;
 
     const event: CombatEvent = {
       id: crypto.randomUUID(),
@@ -672,7 +711,10 @@ export function CombatActionPanel({
       degree,
       damage: validDamage,
       damageType: validDamage !== undefined ? resolvedDamageType : undefined,
+      saveType: resolvedSaveType,
       conditions,
+      persistentDamage,
+      attackTraits,
       notes: combinedNotes || undefined,
       isReaction: effectiveIsReaction || undefined,
       triggeredByEventId: effectiveIsReaction ? latestEventId : undefined,

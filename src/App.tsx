@@ -109,6 +109,10 @@ import {
   sortCombatantsByInitiative,
 } from "./features/battle/battleEngine";
 import { getBestiaryTemplates } from "./features/battle/monsterCatalog";
+import {
+  resolveAutoOutcomeForCombatant,
+  shouldAutoApplyDamage,
+} from "./features/battle/damageAutomation";
 import { parseEncounterImport } from "./features/battle/encounterImport";
 import {
   applyHubSyncBattleState,
@@ -177,6 +181,10 @@ export function App() {
   const [duePersistentNotice, setDuePersistentNotice] = useState<string | null>(null);
   const [consoleSecretVersion, setConsoleSecretVersion] = useState<number>(0);
   const bridgeHostRef = useRef<BridgeHostHandle | null>(null);
+  const persistAndSyncBattleRef = useRef<(next: ActiveBattleState | null) => void>(
+    () => {}
+  );
+  const autoAppliedEventIdsRef = useRef<Set<string>>(new Set());
   const [aoePreview, setAoePreview] = useState<AoeLivePreviewState>({
     squaresCount: 0,
     caughtTargets: [],
@@ -433,7 +441,104 @@ export function App() {
     []
   );
 
-  // Subscribe to OBR.broadcast events (no room metadata touched)
+  const autoApplyCombatEventToBattle = useCallback(
+    (
+      event: CombatEvent
+    ): {
+      previousBattle: ActiveBattleState;
+      summary: string;
+      iwrBreakdown?: string;
+    } | null => {
+      if (!isGm) return null;
+      if (autoAppliedEventIdsRef.current.has(event.id)) return null;
+      const cur = latestRef.current.activeBattle;
+      if (
+        !cur ||
+        cur.status !== "active" ||
+        cur.visibility.autoApplyCombatOutcomes === false
+      ) {
+        return null;
+      }
+      if (!event.targetTokenId && (!event.targetName || event.targetName === "Unselected Target")) {
+        return null;
+      }
+
+      let targetIdx = -1;
+      if (event.targetTokenId) {
+        targetIdx = cur.combatants.findIndex(
+          (c) => c.linkedTokenId === event.targetTokenId
+        );
+      }
+      if (targetIdx < 0 && event.targetName) {
+        const lower = event.targetName.trim().toLowerCase();
+        targetIdx = cur.combatants.findIndex(
+          (c) => c.name.trim().toLowerCase() === lower
+        );
+      }
+      if (targetIdx < 0) return null;
+
+      const target = cur.combatants[targetIdx];
+      const tplPool = new Map<string, MonsterTemplate>();
+      for (const m of getBestiaryTemplates()) tplPool.set(m.id, m);
+      for (const m of latestRef.current.monsterTemplates) tplPool.set(m.id, m);
+      const tpl = target.monsterTemplateId
+        ? tplPool.get(target.monsterTemplateId)
+        : undefined;
+
+      const isSaveBased = Boolean(
+        event.saveType &&
+          event.saveType !== "None" &&
+          event.saveType !== "Spell Attack"
+      );
+      const canApplyDamage = shouldAutoApplyDamage({
+        kind: event.kind,
+        degree: event.degree,
+        isSaveBased,
+      });
+
+      const resolved = resolveAutoOutcomeForCombatant({
+        combatant: target,
+        template: tpl,
+        rawDamage: canApplyDamage ? event.damage : undefined,
+        damageType: event.damageType,
+        traits: event.attackTraits,
+        conditions: event.conditions,
+        persistentDamage: event.persistentDamage,
+      });
+
+      const hpChanged = resolved.updatedCombatant.currentHp !== target.currentHp;
+      const changed =
+        hpChanged ||
+        resolved.iwr.immune ||
+        resolved.addedConditions.length > 0 ||
+        resolved.addedPersistent.length > 0;
+      if (!changed) return null;
+
+      autoAppliedEventIdsRef.current.add(event.id);
+      if (autoAppliedEventIdsRef.current.size > 100) {
+        const first = autoAppliedEventIdsRef.current.values().next().value;
+        if (first) autoAppliedEventIdsRef.current.delete(first);
+      }
+
+      const nextBattle: ActiveBattleState = {
+        ...cur,
+        combatants: cur.combatants.map((c, i) =>
+          i === targetIdx ? resolved.updatedCombatant : c
+        ),
+        updatedAt: Date.now(),
+      };
+      persistAndSyncBattleRef.current(nextBattle);
+      return {
+        previousBattle: cur,
+        summary: resolved.summaryText,
+        iwrBreakdown: resolved.iwr.breakdown,
+      };
+    },
+    [isGm]
+  );
+
+  const autoApplyRef = useRef(autoApplyCombatEventToBattle);
+  autoApplyRef.current = autoApplyCombatEventToBattle;
   useEffect(() => {
     if (!obr.isReady) return;
 
@@ -455,7 +560,24 @@ export function App() {
     const unsubCombat = subscribeCombatEvent((event) => {
       setLatestEventId(event.id);
       if (!isGm) return;
-      appendEventToActiveSession(event);
+      const applied = autoApplyRef.current(event);
+      const enrichedEvent: CombatEvent = applied?.iwrBreakdown
+        ? { ...event, iwrSummary: applied.iwrBreakdown }
+        : event;
+      appendEventToActiveSession(enrichedEvent);
+      if (applied) {
+        setUndoStack((prev) =>
+          pushUndoEntry(prev, {
+            id: crypto.randomUUID(),
+            label: `${event.actorName}: ${event.actionName}`,
+            timestamp: Date.now(),
+            eventId: event.id,
+            sessionId: latestRef.current.activeSessionId,
+            previousBattle: applied.previousBattle,
+          })
+        );
+        setUndoToast(`Auto-applied · ${applied.summary}`);
+      }
     });
 
     // Every connected client (GM & Players) renders temporary room-wide AoE cast flashes locally
@@ -1079,24 +1201,33 @@ export function App() {
       const prevChar = latestRef.current.characters.find(
         (c) => c.characterKey === charKey
       );
+      const applied = isGm ? autoApplyRef.current(event) : null;
+      const finalEvent: CombatEvent = applied?.iwrBreakdown
+        ? { ...event, iwrSummary: applied.iwrBreakdown }
+        : event;
+
       setUndoStack((prev) =>
         pushUndoEntry(prev, {
           id: crypto.randomUUID(),
           label: event.actionName,
           timestamp: Date.now(),
-          eventId: event.id,
+          eventId: finalEvent.id,
           sessionId: latestRef.current.activeSessionId,
           characterKey: charKey,
           previousTurnEconomy: prevEco,
           previousResources: prevRes,
           previousCharacter: prevChar,
+          previousBattle: applied?.previousBattle,
         })
       );
-      setLatestEventId(event.id);
+      setLatestEventId(finalEvent.id);
       if (isGm) {
-        appendEventToActiveSession(event);
+        appendEventToActiveSession(finalEvent);
+        if (applied) {
+          setUndoToast(`Auto-applied · ${applied.summary}`);
+        }
       }
-      void broadcastCombatEvent(event);
+      void broadcastCombatEvent(finalEvent);
     },
     [isGm, appendEventToActiveSession, turnEconomyByChar, resourcesMap]
   );
@@ -1120,6 +1251,80 @@ export function App() {
         ? pendingMovements[casterSheet.linkedTokenId]
         : undefined;
 
+      // Automatically apply all resolved AoE outcomes (IWR-adjusted damage, conditions, persistent dmg) to Active Battle
+      let previousBattleSnapshot: ActiveBattleState | undefined;
+      const appliedSummaries: string[] = [];
+      const curBattle = latestRef.current.activeBattle;
+      if (
+        isGm &&
+        curBattle &&
+        curBattle.status === "active" &&
+        curBattle.visibility.autoApplyCombatOutcomes !== false &&
+        outcomes.length > 0
+      ) {
+        const tplPool = new Map<string, MonsterTemplate>();
+        for (const m of getBestiaryTemplates()) tplPool.set(m.id, m);
+        for (const m of latestRef.current.monsterTemplates) tplPool.set(m.id, m);
+
+        let workingCombatants = [...curBattle.combatants];
+        let anyTouched = false;
+
+        for (const out of outcomes) {
+          let idx = workingCombatants.findIndex(
+            (c) => c.linkedTokenId === out.tokenId
+          );
+          if (idx < 0 && out.tokenName) {
+            const lower = out.tokenName.trim().toLowerCase();
+            idx = workingCombatants.findIndex(
+              (c) => c.name.trim().toLowerCase() === lower
+            );
+          }
+          if (idx < 0) continue;
+
+          const target = workingCombatants[idx];
+          const tpl = target.monsterTemplateId
+            ? tplPool.get(target.monsterTemplateId)
+            : undefined;
+          const condList = out.condition
+            ? out.condition
+                .split(",")
+                .map((s) => s.trim())
+                .filter(Boolean)
+            : [];
+          const resolved = resolveAutoOutcomeForCombatant({
+            combatant: target,
+            template: tpl,
+            rawDamage: out.damage,
+            damageType: request.damageType,
+            traits: ["area"],
+            conditions: condList,
+            persistentDamage: out.persistentDamage,
+            // GmSaveQueue already calculated IWR when rawDamage was set
+            skipIwr: out.rawDamage !== undefined,
+          });
+          workingCombatants[idx] = resolved.updatedCombatant;
+          anyTouched = true;
+          if (out.iwrNote) {
+            appliedSummaries.push(`${target.name}: ${out.iwrNote}`);
+          } else if (
+            resolved.updatedCombatant.currentHp !== target.currentHp ||
+            resolved.addedConditions.length > 0 ||
+            resolved.addedPersistent.length > 0
+          ) {
+            appliedSummaries.push(resolved.summaryText);
+          }
+        }
+
+        if (anyTouched) {
+          previousBattleSnapshot = curBattle;
+          persistAndSyncBattleRef.current({
+            ...curBattle,
+            combatants: workingCombatants,
+            updatedAt: Date.now(),
+          });
+        }
+      }
+
       const event: CombatEvent = {
         id: crypto.randomUUID(),
         timestamp: Date.now(),
@@ -1132,6 +1337,8 @@ export function App() {
         saveType: request.saveType,
         saveDc: request.saveDc,
         conditions: conditions.length > 0 ? conditions : undefined,
+        iwrSummary:
+          appliedSummaries.length > 0 ? appliedSummaries.join("; ") : undefined,
         spatialSummary: request.spatialSummary,
         saveOutcomes: outcomes,
         movementContext: casterMove?.summary,
@@ -1158,12 +1365,20 @@ export function App() {
           timestamp: Date.now(),
           eventId: event.id,
           sessionId: latestRef.current.activeSessionId,
+          previousBattle: previousBattleSnapshot,
           restoredPendingSave: request,
         })
       );
       setLatestEventId(event.id);
       if (isGm) {
         appendEventToActiveSession(event);
+        if (appliedSummaries.length > 0) {
+          setUndoToast(
+            `Auto-applied ${request.spellName} · ${appliedSummaries.slice(0, 2).join(" | ")}${
+              appliedSummaries.length > 2 ? ` (+${appliedSummaries.length - 2} more)` : ""
+            }`
+          );
+        }
       }
       void broadcastCombatEvent(event);
       void broadcastSaveResolved({
@@ -1247,6 +1462,11 @@ export function App() {
     if (entry.previousCharacter) {
       const sheet = entry.previousCharacter;
       handleUpdateCharacter(sheet);
+    }
+
+    if (entry.previousBattle !== undefined) {
+      persistAndSyncBattleRef.current(entry.previousBattle);
+      restoredParts.push("reverted Battle HP/conditions");
     }
 
     if (entry.restoredPendingSave) {
@@ -1463,6 +1683,7 @@ export function App() {
     },
     [isGm, obr.playerId]
   );
+  persistAndSyncBattleRef.current = persistAndSyncBattle;
 
   const handleSaveTemplate = useCallback((tpl: MonsterTemplate) => {
     setMonsterTemplates((prev) => {
@@ -2435,7 +2656,9 @@ export function App() {
                 : null
             }
             onApplyOutcomeToBattle={
-              isGm && activeBattle?.status === "active"
+              isGm &&
+              activeBattle?.status === "active" &&
+              activeBattle.visibility.autoApplyCombatOutcomes === false
                 ? handleApplyOutcomeToBattle
                 : undefined
             }
@@ -2491,6 +2714,8 @@ export function App() {
         {activeTab === "gm" && isGm && (
           <GmSaveQueue
             pendingSaves={pendingSaves}
+            activeBattle={activeBattle}
+            monsterTemplates={allMonsterTemplates}
             onResolveSave={handleResolveSave}
             onDismissSave={handleDismissSave}
             onApplyOutcomeToBattle={

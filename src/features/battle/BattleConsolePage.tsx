@@ -792,7 +792,11 @@ export function BattleConsolePage() {
                   ? (config) => dispatchCommand({ type: "ARM_AOE_ON_MAP", config })
                   : undefined
               }
-              onApplyOutcomeToBattle={handleApplyOutcome}
+              onApplyOutcomeToBattle={
+                activeBattle?.visibility.autoApplyCombatOutcomes === false
+                  ? handleApplyOutcome
+                  : undefined
+              }
             />
           </div>
 
@@ -808,6 +812,8 @@ export function BattleConsolePage() {
                 </div>
                 <GmSaveQueue
                   pendingSaves={pendingSaves}
+                  activeBattle={activeBattle}
+                  monsterTemplates={allTemplates}
                   onResolveSave={(req, outcomes) => {
                     setPendingSaves((prev) => prev.filter((p) => p.id !== req.id));
                     if (isTethered) {
@@ -824,7 +830,11 @@ export function BattleConsolePage() {
                       dispatchCommand({ type: "DISMISS_SAVE", requestId: id });
                     }
                   }}
-                  onApplyOutcomeToBattle={handleApplyOutcome}
+                  onApplyOutcomeToBattle={
+                activeBattle?.visibility.autoApplyCombatOutcomes === false
+                  ? handleApplyOutcome
+                  : undefined
+              }
                 />
               </section>
 
