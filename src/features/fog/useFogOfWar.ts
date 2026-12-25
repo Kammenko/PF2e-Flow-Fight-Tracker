@@ -164,7 +164,8 @@ export function useFogOfWar(params: {
     setWallCount(nextWallCount);
 
     const cfg = configRef.current;
-    if (isGm) {
+    const liveRole = await OBR.player.getRole().catch(() => (isGm ? "GM" : "PLAYER"));
+    if (isGm || liveRole === "GM") {
       // GM NEVER has dynamic fog — keep shared OBR scene fog clear & local fog empty!
       await ensureSharedSceneFogClearForGm();
       await clearLocalFogAndVision();

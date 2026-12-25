@@ -182,10 +182,7 @@ export async function ensureSharedSceneFogClearForGm(): Promise<void> {
   const ready = await OBR.scene.isReady();
   if (!ready) return;
   try {
-    const filled = await OBR.scene.fog.getFilled();
-    if (filled) {
-      await OBR.scene.fog.setFilled(false);
-    }
+    await OBR.scene.fog.setFilled(false);
   } catch (err) {
     console.warn("[PF2e Flow] Unable to clear shared OBR scene fog fill:", err);
   }
@@ -450,8 +447,12 @@ async function drainFogRenderQueue(): Promise<void> {
 
       const { isGm, config, viewers, walls, hiddenTokens, exploredScopeKey } = job;
 
+      // Double-check live OBR role directly from SDK so a GM client can NEVER render local fog
+      const liveRole = await OBR.player.getRole().catch(() => (isGm ? "GM" : "PLAYER"));
+      const actuallyGm = isGm || liveRole === "GM";
+
       // GM / Admin ALWAYS has a 100% clear, unobstructed map — NEVER render fog on GM!
-      if (isGm || config.mode === "off" || config.mode === "reveal_all") {
+      if (actuallyGm || config.mode === "off" || config.mode === "reveal_all") {
         if (lastFogSignature !== "CLEAR") {
           await deleteAllLocalFogItems();
           lastFogSignature = "CLEAR";
