@@ -2,190 +2,197 @@
 
 A local-first **Owlbear Rodeo 2.0** extension for **Pathfinder 2e** built with Vite, React, TypeScript, and `@owlbear-rodeo/sdk`.
 
-Designed for tables that roll **physical dice IRL** while tracking combat, spell resources, grid-accurate PF2e AoEs, GM saving throws, named fight sessions, and cinematic storyboard exports—without ever touching Owlbear Rodeo's 16 kB room metadata limit.
+Designed for tables that roll **physical dice IRL** while effortlessly tracking 3-action turns, MAP, PF2e grid-accurate AoEs, monster battles, saving throws, named fight sessions, and cinematic Flow storyboards—without ever touching Owlbear Rodeo's 16 kB room metadata limit.
 
-**Hosted Extension URL (GitHub Pages):**
+**Install in Owlbear Rodeo 2.0 (Extensions → Add Custom Extension):**
 ```text
 https://kammenko.github.io/PF2e-Flow-Fight-Tracker/manifest.json
 ```
 
----
-
-## Architecture Principles
-
-- **Zero OBR Room Metadata:** Character sheets, visual profiles, custom spell metadata, monster templates, planned encounters, active battles, GM player assignments, pending saves, and named fight sessions live locally in **IndexedDB** (`pf2e-flow-fight-tracker`, `DB_VERSION = 5`, with automatic `localStorage` fallback).
-- **Real-Time Broadcast Sync:** All Player ↔ GM handoffs (`SAVE_REQUESTED`, `SAVE_RESOLVED`, `COMBAT_EVENT`, `CAST_FLASH`, `PLAYER_SHEET_ASSIGNED`, `SHEET_SYNC_REQUEST`, `PC_VITALS_PATCH`, `BATTLE_SYNC`, `BATTLE_SYNC_REQUEST`) travel over `OBR.broadcast`.
-- **GM-Managed Roster, Scoped Player View:** The GM connects players to their sheets, companions, and map tokens centrally; players only see their own assigned character(s) and pets/companions—plus privacy-filtered initiative/status when shared by the GM.
-- **Optional Cloud Backing (Supabase):** Supports optional GM campaign Cloud Sync (`save_campaign` / `get_campaign` RPCs), shared AoN PF2e Spell, Combat Action & Bestiary catalog sync (`pf2e_spells`, `pf2e_combat_actions`, `pf2e_monsters`), live secret-scoped Supabase Realtime Broadcast for the **Full-Screen GM Battle Console** & **2-Way Campaign Hub Sync** (`hub-sync` Edge Function), and anonymous in-app feedback submission (`submit-feedback` Edge Function → GitHub Issues) with zero secrets exposed in the browser.
+> **In-App Help (`?`):** Click the **`?`** button in the top-right header (in Owlbear Rodeo or the Full-Screen GM Battle Console) at any time for a searchable, role-filtered version of this guide.
 
 ---
 
-## Current Feature State
+## Table of Contents
 
-### 1. Role-Aware Navigation
-- **GM Tabs:** `Battle` · `Combat` · `Party` · `Saves` · `Flow` (plus **Console ↗** launcher for the full-screen connected browser tab)
-- **Player Tabs:** `Battle` (privacy-filtered live turn order) · `Combat` · `Sheet` (strictly scoped to the player's own assigned character(s) and companions)
-- **Header:** Always-accessible **Feedback** button for both GM and Players (plus a **Role: PLAYER / GM** toggle when previewing outside OBR).
-
-### 1.5 GM Battle Console, Monster Library & Encounter Planner (`Battle` Tab & Full-Screen `?view=battle`)
-- **Reusable Monster Library (`MonsterLibraryPanel.tsx`):** Searchable PF2e Bestiary backed by Supabase `public.pf2e_monsters` (12 seeded starter creatures + built-in offline fallback), Quick Statblock Builder, and **Foundry VTT / PF2e Monster Tool JSON** importer.
-- **Pre-Planned Fights & Encounter Import/Export (`EncounterPlannerPanel.tsx`):** Build named encounters with PF2e Threat XP badges (`Trivial` → `Extreme`), capture existing hidden/visible map tokens, pin planned `(x, y)` spots on the map, or leave monsters unplaced. Import/export portable `pf2e-flow-encounter/v1` JSON (with bundled custom monsters) or paste plain-text lists (`3x Goblin Warrior, 1x Goblin Pyro`).
-- **Real-Time 2-Way Campaign Hub Sync (`HubSyncDrawer.tsx`, `hub-sync` Edge Function & [`docs/HUB_INTEGRATION.md`](docs/HUB_INTEGRATION.md)):** Connect an external Django/React Campaign Hub via `POST /functions/v1/hub-sync` + Supabase Realtime to push encounters, HP, conditions, turns, and hidden states straight into Owlbear Rodeo tokens, map overlays, and players—while receiving live OBR combat events and PC vitals back.
-- **1-Click "Start Fight":** Reveals hidden pre-linked tokens, optionally auto-spawns unplaced monsters with planned spots (or generates crisp SVG monogram tokens when no image URL is set), creates a linked `FightSession`, and launches immediately—even with zero tokens placed on the map yet.
-- **GM Piloting NPCs & Visibility Controls:** Play any NPC's turn directly in `Combat` (full 3-action pips, Agile MAP, Strikes, Spells, AoE aiming, Monster Defenses & clickable Special Abilities, and 1-click **Apply to Target**). Live GM toggles control Player Initiative visibility, Player Monster HP mode (`Hidden` / `Status Bar` / `Exact`), per-monster Hide/Reveal, and client-local `OBR.scene.local` map overlays (active-turn ring, HP bar, condition pills).
-- **Full-Screen Connected Browser Tab (`?view=battle`):** 3-column desktop GM Battle Console synced live two-way with Owlbear Rodeo over a secret-scoped Supabase Realtime channel (`pf2e-battle:<room>:<secret>`), plus standalone between-session prep via Campaign Code Cloud Sync.
-
-### 2. GM Party Roster & Player Sync (`Party` Tab)
-- **Centralized Sheet Import:** Import Pathbuilder 2e sheets via **URL / Build ID**, **JSON File**, **Paste JSON**, or built-in **Sample** character.
-- **Dynamic URL Refresh:** Linked JSON URLs persist per character (`sourceUrl`). Click **Refresh** (per sheet) or **Refresh All** (entire party) after level-ups—`VisualProfile`, linked tokens, active conditions, and session resources stay intact, and `currentHp` scales automatically with `maxHp` increases.
-- **Live OBR Players + Pre-Session Prep:** Lists connected room players via `OBR.party`, and lets the GM pre-add players by OBR display name before they join.
-- **Multi-Sheet & Pet/Companion Support:**
-  - Assign multiple sheets to a single player (main PC + Animal/Construct Companion, Familiar, Eidolon, or Pet/Summon), each with its own attacks, spells, HP, AC, Visual Profile, and linked map token.
-  - Automatically extracts embedded Pathbuilder `build.pets[]` and `build.familiars[]` on import.
-  - Includes a **Quick Pet / Companion Creator** right inside the **Party** tab for custom companions or summons.
-- **Zero-Setup Player Auto-Sync:** Assigning, refreshing, or linking tokens pushes updates live to the target player. When a player opens the extension later, it automatically requests and receives only their own assigned sheets.
-
-### 3. Pathbuilder 2e Parser, Focus Spells & Player Sheet (`Sheet` Tab)
-- Parses `build.name`, `level`, `ancestry`, `class`, `acTotal.acTotal`, computed `maxHp`, `weapons[]`, `spellCasters[]` (`perDay`, `prepared`, `spells`), `focusPoints`, and **`build.focus`** (`focusSpells` & `focusCantrips` per tradition/ability with Rank `ceil(level/2)` and calculated Spell Attack / DC).
-- **Stowed vs Ready Weapons:** Cross-checks `build.equipmentContainers`, `build.equipment`, and weapon-level flags on import/resync to mark container-stowed weapons automatically (keeping weapons ready if at least one copy is carried). Players can also toggle **Ready** / **Stowed** per weapon directly in the app.
-- **1-Tap PC ↔ Companion Switcher:** Players controlling 2+ sheets get a quick switcher pill bar across both `Combat` and `Sheet` tabs.
-- **Live Session Resource Tracking:** Track HP, expended spell slots per rank, and Focus Points with **Spend**, **Refocus**, and **Daily Prep** reset.
-- **Persistent `VisualProfile` Sidecar:** Store `appearance`, `gear`, and `spellVfxStyle` per character/companion; survives all re-imports and URL refreshes.
-
-### 4. Local & Supabase AoN PF2e Spell & Action Catalog
-- Built-in catalog of **35+ PF2e spells & focus spells** (`Fireball`, `Breathe Fire`, `Cone of Cold`, `Lightning Bolt`, `Qi Blast`, `Ki Strike`, `Qi Rush`, `Untwisting Iron Buffer`, `Heal`, `Harm`, `Bless`, `Bane`, `Fear`, `Electric Arc`, `Howling Blizzard`, `Inner Radiance Torrent`, and more) plus **18 MAP-aware PF2e combat feat actions** (`Exacting Strike`, `Double Slice`, `Flurry of Blows`, `Vicious Swing`, `Twin Takedown`, `Hunted Shot`, `Snagging Strike`, `Certain Strike`, `Intimidating Strike`, `Slam Down`, `Sudden Charge`, etc.) with:
-  - Default AoE shape & size, save type, basic save flag, heightened dice scaling, concise rules summary, and direct **Archives of Nethys (`AoN ↗`)** lookup link.
-  - **Variable-Action Variant Pills:** e.g., **Qi Blast** (`1A · 15-ft Cone`, `2A · 30-ft Cone`, `3A · 60-ft Cone`) and **Heal / Harm** (`1A Touch`, `2A 30ft`, `3A 30-ft Emanation`).
-- **Live Supabase AoN Catalog Sync (`src/core/aonCatalogSync.ts`):** On app load, fetches `public.pf2e_spells` and `public.pf2e_combat_actions` from Supabase so adding new AoN spells or feat attacks in the database updates every connected table without redeploying (with full built-in offline fallback).
-- **Custom IndexedDB Spell Store (`spell_metadata`):** Any unmapped or modified spell can be saved locally with **Save to Spell DB** so its specs auto-populate in future sessions (taking highest priority over remote and built-in entries).
-
-### 5. Physical-Dice Combat Loop, Reactions, Tactical Actions & Auto-Movement (`Combat` Tab & OBR Context Menu)
-- Registers a `CHARACTER`-layer token context menu item: **"Log Attack / Spell on Target"**—clicking a token opens the popover with that target pre-selected.
-- **3-Action Pip Bar (`◆ ◆ ◆`), Reaction (`↺`) & End Turn:** Clickable action/reaction pips at the top of `Combat` auto-spend on Strikes/Tactical Actions (1 pip), Spells (default 2, or 1/2/3 from variable-action variants like `Qi Blast 1A/2A/3A` or `Heal 1A/2A/3A`), and Reactions (`↺`); **End Turn** resets all pips, `↺`, and the turn's MAP counter.
-- **Live MAP (Multiple Attack Penalty) & Auto-Detected Feat Attacks:** Auto-detects `isAgile` on weapons and parses Pathbuilder `build.feats[]` / `build.specials[]` to detect Ranger **Flurry** Edge (`-3/-6` or `-2/-4`, and `-2/-4` / `-1/-2` at level 17+) plus character-owned MAP-modifying feat attacks (`Exacting Strike` which skips MAP on miss, `Flurry of Blows`, `Double Slice`, `Vicious Swing` +2 MAP, `Twin Takedown`, `Hunted Shot`, etc.). Displays clickable `1st / 2nd / 3rd` MAP pills for 1-tap manual override, and advances MAP automatically on Weapon Strikes, Spell Attacks, and Attack-trait Tactical Actions while skipping Reactions.
-- **Shield HP & Shield Block Calculator:** Auto-populates shields from Pathbuilder (`Steel Shield`, `Wooden Shield`, `Buckler`, `Sturdy Shield`, etc.) with manual editing on `Sheet`, shows a compact **Shield Status Strip** (`HP / Hardness / BT / BROKEN`) in `Combat`, and calculates/applies `Shield Block` (`prevented`, `overflow` deducted from both Character HP and Shield HP, spends `↺`, and logs a Flow reaction beat).
-- **Ready Weapon Dropdown + Inline Draw/Stow:** Attack dropdown lists only non-stowed weapons; a compact **Draw / Stow** strip right above it lets players draw or stow weapons mid-combat in 1 tap.
-- **Automatic Movement & Staging Capture (`movementTracker.ts`):** Watches visible `CHARACTER` image token drags (`!item.attachedTo`, debounced 600ms), measures exact PF2e 5-10-5 distance, detects 5-ft melee adjacency (e.g. `"Moved 25 ft into melee with Undead"`), shows a dismissible pill with standalone **Stride** logging, and automatically attaches `movementContext` to the next Strike/Spell/Tactical Action.
-- **Reactions & Off-Turn Interrupts:** Compact **⚡ Reaction** toggle with quick presets (`Reactive Strike`, `Shield Block`, `Nimble Dodge`, `Custom`) that links `triggeredByEventId` to the latest logged combat beat.
-- **Iconic PF2e Tactical & Skill Actions:** Compact action bar (`Trip`, `Grapple`, `Shove`, `Demoralize`, `Tumble Through`, `Raise a Shield`, `Battle Medicine`) using the physical-dice 4-degree buttons and auto-populating conditions (`Prone`, `Grabbed`/`Restrained`, `Frightened 1`/`2`, `Shield Raised`).
-- **Visual Condition Chips, Persistent Damage, Hero Points, Dying/Wounded & Flat Checks:** Structured auto-ticking conditions (`Frightened 1–4`, `Sickened`, `Slowed`, `Stunned`, `Drained`, `Clumsy`, `Enfeebled`, timed buffs like `Bless (10 rds)`) with `+ / -` steppers; End Turn auto-decrements `Frightened` & round timers, clears `Shield Raised`, and fires the Persistent Damage recovery banner (`Recovered` / `Still Burning` / `Assisted DC 10`). Tracks Hero Points (`0–3`), `Dying (0–4)` / `Wounded (0–3)` with automatic `DC 10 + Dying` Recovery Check banners and `Stabilize (Hero Pt)`, plus per-fight target `Concealed (DC 5)` / `Hidden (DC 11)` Flat Check banners.
-- **Automatic Flanking, One-Click Undo & Fast HP Math:** Pure PF2e flanking geometry (`isFlanked` for 1×1 Medium and 2×2+ Large/Huge tokens) displays **`Off-Guard (Flanked −2 AC)`** above Strike buttons and tags Flow events; 10-action **`↩ Undo`** (`Ctrl+Z` / `Cmd+Z`) reverts combat logs, restores action pips/resources, and returns resolved GM saves to the queue; **`½` / `2×` / `−5` / `+5` / `−R`** pills handle instant resistance/crit HP math.
-- **1-Tap 10-Min Rest & GM Party Rest / Daily Prep:** Players get a **`☕ 10-Min Rest`** checklist (`Refocus`, clear combat conditions & persistent damage, `Treat Wounds`, `Repair Shield`); GMs get **Party 10-Min Rest** and confirmed **Daily Prep (All)** controls in `Party`.
-- Roll physical dice IRL and tap **`Crit Success`**, **`Success`**, **`Fail`**, or **`Crit Fail`** with optional rolled damage, damage type, and tactical notes.
-
-### 6. Exact PF2e 5-10-5 Grid AoE Targeting & Room-Wide Cast Flash (`Combat` → `AoE Template`)
-- Implements exact PF2e 5-10-5 alternating diagonal grid distance (`(max + floor(min / 2)) * 5`):
-  - **Burst:** Snaps to grid intersections (`Math.round`), expanding in 5-10-5 squares (e.g., 5-ft = 4 sq, 10-ft = 12 sq, 20-ft = 44 sq).
-  - **Cone:** Originates strictly outward from the caster token's square(s) in 8 compass directions (first orthogonal square shares an edge; diagonal starts at the touching corner; never overlaps caster space).
-  - **Emanation:** Radiates outward from all sides of the caster token's footprint (1×1 Medium or 2×2+ Large/Huge) with an **Include Caster** toggle.
-  - **Line:** 5-ft wide supercover grid trace radiating strictly outward from the caster token's space.
-- **Live 60fps OBR Local Preview (`OBR.scene.local`):**
-  - Single-flight serialized render queue + grid-snap deduplication + metadata-tagged cleanup prevents ghost remnants while moving the cursor.
-  - Dynamically updates on the map whenever you change spell, shape, size, action variant, caster token, or `Include Caster`—no need to re-activate the tool.
-  - Highlights overlapping `CHARACTER` tokens with red target rings, broadcasts **`CAST_FLASH`** so every connected client renders a damage-typed temporary blast flash (`pf2e-aoe-flash`, 1800ms) in `OBR.scene.local` without polluting OBR's shared undo stack, and broadcasts `SAVE_REQUESTED` to the GM on click.
-
-### 7. GM Pending Saves Queue (`Saves` Tab)
-- Displays incoming `SAVE_REQUESTED` cards with spell details, save DC, rolled damage, and spatial summary.
-- Per-target **`Crit Pass` / `Pass` / `Fail` / `Crit Fail`** buttons auto-calculate basic save damage (`0×`, `½×`, `1×`, `2×`) with optional damage override and condition input (e.g., `Frightened 2`, `Prone`).
-
-### 8. Named Fight Sessions, Campaign Backup, Cloud Sync & Flow Export (`Combat`, `Party`, `Flow`)
-- **Named Fight Sessions (`FightSession`):** Combat logs are grouped into named fight sessions (e.g., `"Session 12 - Crypt Ambush"`) stored in IndexedDB (`DB_VERSION = 5`), while Party Roster, Visual Profiles, Player Assignments, Monster Library, Planned Encounters, and Custom Spell DB stay permanent at the campaign level.
-- **New Fight & Session Archive:** Click **New Fight** from the `Combat` or `Flow` tab to archive the current fight and start a fresh log without touching characters or spell slots. Switch between any archived fight in `Flow` to preview or export its Flow storyboard JSON (`schema: "pf2e-flow-storyboard/v1"`) with a **Highlights Only** filter and **Copy JSON** button.
-- **1-Click Campaign Backup / Restore (`Party` Tab):** Export a single `.json` backup containing roster, visual profiles, player assignments, custom spell DB, and all fight sessions—or restore one in a single click.
-- **Optional Supabase Cloud Sync (`src/core/cloudSync.ts`):** When `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` are configured, the GM `Party` tab unlocks **Push to Cloud**, **Pull from Cloud** (keyed by `OBR.room.id` or custom Campaign Code), and a 2-second debounced **Auto-Sync** toggle with a `Synced HH:MM` indicator. Gracefully hidden if env vars are omitted.
-
-### 9. Anonymous In-App Suggestions & Bug Reports (`Feedback` Modal)
-- Accessible from the header by both GM and Players.
-- Posts directly to the deployed Supabase Edge Function (`submit-feedback`) with **Submit anonymously** enabled by default (no GitHub account required), origin validation, honeypot spam filtering, and rate limiting.
-- Archives every submission in `public.feedback_submissions` and automatically opens a labeled (`bug` / `enhancement`) GitHub Issue once `GITHUB_TOKEN` is configured in Supabase Edge Function Secrets, plus offers a fallback **GitHub UI** link.
+1. [2-Minute Quick Start](#2-minute-quick-start)
+2. [Player Guide: Running Your Turn](#player-guide-running-your-turn)
+3. [PF2e 5-10-5 Grid AoE Targeting & Spell DB](#pf2e-5-10-5-grid-aoe-targeting--spell-db)
+4. [GM Guide: Battle Tracker, Encounter Planner & Full-Screen Console](#gm-guide-battle-tracker-encounter-planner--full-screen-console)
+5. [GM Guide: Party Roster, Companions & Pending Saves](#gm-guide-party-roster-companions--pending-saves)
+6. [Flow Storyboards, Cloud Sync & Campaign Hub API](#flow-storyboards-cloud-sync--campaign-hub-api)
+7. [Keyboard Shortcuts & Troubleshooting](#keyboard-shortcuts--troubleshooting)
+8. [Architecture, Project Structure & Deployment](#architecture-project-structure--deployment)
 
 ---
 
-## Project Structure
+## 2-Minute Quick Start
+
+1. **GM imports the party (`Party` tab):**
+   - Click **URL**, **File**, **Paste**, or **Pet** to load Pathbuilder 2e character sheets and companions. Embedded Pathbuilder pets & familiars are extracted automatically.
+2. **GM connects players to their sheets & tokens (`Party → Player Connections`):**
+   - Select each player (online OBR players appear automatically, or pre-add them by OBR display name), attach their PC and any companions, link their `CHARACTER`-layer map token, and click **Push**.
+   - Players only ever see their own assigned character(s) and companions.
+3. **GM launches a battle (`Battle` tab):**
+   - Pick a pre-planned encounter in **Battle → Planner** (or click **Import** and paste a quick list like `3x Goblin Warrior, 1x Goblin Pyro`), then click **Start Fight**.
+   - Unplaced monsters launch immediately—you can spawn or link their tokens whenever they enter the scene.
+4. **Players & GM roll physical dice IRL (`Combat` tab):**
+   - Right-click any `CHARACTER` token on the map → **Log Attack / Spell on Target**, roll your real dice, enter optional damage, and tap **Crit Success**, **Success**, **Fail**, or **Crit Fail**.
+
+---
+
+## Player Guide: Running Your Turn
+
+The **Combat** tab is organized so your core turn fits above the fold without scrolling:
+
+### 1. Turn Economy Bar (`◆ ◆ ◆ ↺`, Hero Points, Undo & End Turn)
+- **Action Pips (`◆ ◆ ◆`) & Reaction (`↺`):** Logging a Strike or Tactical Action automatically spends `1 ◆`; Spells spend `2 ◆` (or `1 / 2 / 3 ◆` for variable-action variants like *Qi Blast* or *Heal*); Reactions spend `↺`. Click any pip to toggle it manually (e.g., for Stride or Interact).
+- **End Turn:** Resets all 3 action pips, `↺`, and your turn's MAP counter, automatically ticks down **Frightened** and timed buffs, clears **Shield Raised**, and displays a **Persistent Damage** reminder banner if you're burning/bleeding.
+- **Undo (`Ctrl+Z` / `Cmd+Z`):** Reverts up to 10 recent combat logs and restores spent pips, spell slots, or focus points.
+
+### 2. Strikes, Live MAP & Auto-Detected Feats
+- **Weapon Dropdown & Draw/Stow:** Only ready (non-stowed) weapons appear in the dropdown. Click **Draw / Stow** right above the picker to toggle weapons mid-fight.
+- **Automatic MAP Math:** Shows your live `1st / 2nd / 3rd` attack bonuses (`-5 / -10` standard, `-4 / -8` Agile, `-3 / -6` or `-2 / -4` Ranger Flurry Edge, and `-2 / -4` / `-1 / -2` at Lv 17+). Tap any tier to override manually.
+- **Character Feat Attacks:** Automatically detects Pathbuilder feats like *Exacting Strike* (miss doesn't increment MAP), *Flurry of Blows*, *Double Slice*, *Vicious Swing* (+2 MAP), *Twin Takedown*, and *Hunted Shot* inside the **Tactical Actions & Character Feats** disclosure below the dice buttons.
+- **Quick Damage Math (`½ · 2×`) & Notes (`+ Note`):** Click `½ · 2×` beside Damage for instant halving (basic saves/resistances), doubling (crits/weaknesses), or resistance subtraction (`−R`).
+
+### 3. Automatic Flanking, Movement & Target Visibility
+- **Auto-Flanking (`Off-Guard −2 AC`):** When your linked token and a linked ally flank your selected target on the map (supports 1×1 Medium and 2×2+ Large/Huge tokens), a blue **Off-Guard (Flanked −2 AC)** banner appears automatically above the Strike buttons.
+- **Target Visibility (`Concealed DC 5` / `Hidden DC 11`):** Click **Visibility** beside the Target dropdown to flag a target as Concealed or Hidden; an amber Flat Check reminder banner appears whenever that target is selected.
+- **Automatic Movement Staging:** Dragging your linked token on the OBR map captures exact PF2e 5-10-5 distance and melee adjacency (e.g., *"Moved 25 ft into melee with Undead"*), offering a standalone **Stride** button and auto-attaching staging context to your next logged action.
+
+### 4. Tactical Actions, Reactions & Shield Block
+- **Tactical Actions (`Trip`, `Grapple`, `Shove`, `Demoralize`, `Tumble Through`, `Raise a Shield`, `Battle Medicine`):** Expand **Tactical Actions** below the outcome buttons; tapping a degree auto-applies PF2e conditions (`Prone`, `Grabbed`/`Restrained`, `Frightened 1`/`2`, `Shield Raised`).
+- **Reactions (`⚡ Reaction`):** Toggle **Reaction** in the action header for *Reactive Strike*, *Shield Block*, *Nimble Dodge*, or *Custom*—spends `↺`, skips MAP, and links to the triggering combat beat.
+- **Shield Block Calculator:** Configure your shield once on the **Sheet** tab (or auto-import from Pathbuilder). Click **`↺ Shield Block`** in Combat, type incoming damage, and **Apply Block** deducts Hardness and applies overflow to both Character HP and Shield HP.
+
+### 5. Conditions, Dying/Wounded & 10-Min Rest
+- **Compact Conditions Bar:** In Combat, only your **active** conditions (plus auto-derived **Bloodied** at ≤ 50% HP) appear inline. Click **`+ Conditions`** to toggle common conditions, step valued conditions (`Frightened`, `Sickened`, `Slowed`, `Stunned`, `Drained`, `Clumsy`, `Enfeebled`), add timed buffs (`Bless 10 rds`, `Haste 10 rds`), or add **Persistent Damage** (`1d6 Fire · DC 15`).
+- **Dying & Wounded:** Reaching 0 HP prompts `Dying = 1 + Wounded` (`+1 Crit` toggle) and adds `Unconscious` / `Prone`. While `Dying > 0`, a **Recovery Check** banner (`DC 10 + Dying`) offers 1-tap `Crit Pass (-2)`, `Pass (-1)`, `Fail (+1)`, `Crit Fail (+2)`, and `★ Stabilize (Hero Pt)`.
+- **10-Minute Rest (`☕ Rest`):** Refocus `+1 Focus Point`, clear combat conditions & persistent damage, apply Treat Wounds healing (clearing Wounded at full HP), and repair shield HP in one click.
+
+---
+
+## PF2e 5-10-5 Grid AoE Targeting & Spell DB
+
+Switch the Combat mode pill to **AoE** (or click any spell chip on your **Sheet** tab):
+
+- **Exact PF2e 5-10-5 Geometry (`(max + floor(min / 2)) * 5`):**
+  - **Burst:** Snaps to grid intersections (`Math.round`), expanding in 5-10-5 squares.
+  - **Cone:** Originates strictly outward from the caster token's square(s) in 8 compass directions—never overlaps the caster.
+  - **Emanation:** Radiates outward from all sides of the caster token's footprint (1×1 or 2×2+) with an **Include Caster** toggle.
+  - **Line:** 5-ft wide supercover grid trace radiating strictly outward from the caster token.
+- **Live 60fps Local Preview (`OBR.scene.local`):** Click **Activate Map AoE Tool** once, then aim on the map. Changing spell, shape, size, or variable-action variant pills (e.g., *Qi Blast* `1A / 2A / 3A`, *Heal* `1A / 2A / 3A`) updates the map preview dynamically with zero ghost remnants.
+- **Room-Wide Cast Flash & Save Handoff:** Clicking on the map highlights overlapping `CHARACTER` tokens, broadcasts a 1.8s damage-typed blast flash locally to all connected clients, and sends a `SAVE_REQUESTED` card straight to the GM's **Saves** tab.
+- **Built-In + Live Supabase + Custom Spell DB:** 35+ PF2e spells & focus spells auto-populate specs and **Archives of Nethys (`AoN ↗`)** links. For unmapped/homebrew spells, configure specs and click **Save to Spell DB** to persist locally.
+
+---
+
+## GM Guide: Battle Tracker, Encounter Planner & Full-Screen Console
+
+Open the **Battle** tab as the GM for a complete PF2e Grimoire-style encounter system:
+
+- **Monster Library (`Battle → Monsters`):** Search the shared Supabase PF2e Bestiary (12+ seeded starter creatures + offline fallback), build custom monsters in seconds, or paste **Foundry VTT / PF2e Monster Tool JSON**.
+- **Encounter Planner (`Battle → Planner`):**
+  - Build named fights ahead of time with automatic PF2e **Threat XP** badges (`Trivial` → `Extreme`).
+  - Capture existing hidden or visible map tokens, click **Pin Spot** to store `(x, y)` map coordinates for auto-spawning, or leave monsters unplaced.
+  - **Import / Export:** Click **Import** to load portable `pf2e-flow-encounter/v1` `.json` files OR paste plain-text lists (`Crypt Ambush` / `3x Goblin Warrior, 1x Goblin Pyro` — unknown creatures automatically create editable placeholder statblocks). Click **Export** to save any encounter with bundled custom monsters.
+- **1-Click Start Fight & Live Controls (`Battle → Live`):**
+  - Reveals hidden pre-linked tokens, optionally spawns pinned/unplaced monsters (generating crisp SVG monogram tokens when no image URL is set), creates a linked `FightSession`, and starts Round 1 immediately.
+  - Click **Act** on any NPC row to pilot it in the **Combat** tab with full Strikes, Agile MAP, Monster Defenses, clickable Special Abilities, and a 1-click **Apply to Target** outcome button.
+  - Expand **Controls & Visibility** to toggle Player Initiative (`Shown` / `Hidden`), Monster HP mode (`Hidden` / `Status Bar` / `Exact`), on-map `OBR.scene.local` HP & condition overlays, **Roll NPC Init**, **Sort**, drop-in reinforcements, or **End Battle**.
+  - Click the **Eye** icon on any monster row to hide/reveal both its tracker entry and its Owlbear Rodeo token.
+- **Full-Screen Connected Browser Tab (`Console ↗` / `?view=battle`):**
+  - Opens a wide 3-column desktop GM Battle Console synced live two-way with Owlbear Rodeo over a secret-scoped Supabase Realtime channel (`pf2e-battle:<room>:<secret>`). Great for a second monitor, and also works standalone between sessions via Campaign Code Cloud Sync.
+
+---
+
+## GM Guide: Party Roster, Companions & Pending Saves
+
+- **Centralized Party Roster (`Party` tab):** Import PCs via URL, JSON file, or Paste, and create custom Pets/Companions/Familiars/Eidolons. Expand **Sheet Library** to edit sheet types or refresh URL-linked sheets after level-ups (`VisualProfile`, linked tokens, and resources persist automatically).
+- **Party Rest & Daily Prep:** Expand **Party Rest & Daily Prep** in `Party` to apply a 10-minute rest across the entire party or run **Daily Prep (All)** (full HP, all spell slots & focus points, clears Wounded/Dying, resets Hero Points to `1`).
+- **Pending Saves Queue (`Saves` tab):** Incoming player AoE casts appear with Save DC, rolled damage, and every caught token. Tap **`Crit Pass` (0×)**, **`Pass` (½×)**, **`Fail` (1×)**, or **`Crit Fail` (2×)** per target with optional damage/condition overrides, and apply outcomes straight to the live Battle Tracker.
+
+---
+
+## Flow Storyboards, Cloud Sync & Campaign Hub API
+
+- **Named Fight Sessions & Flow Export (`Flow` tab):** Every combat beat—including movement staging, reactions, conditions, and character `VisualProfile`s—is grouped into named `FightSession` logs. Switch between archived fights, toggle **Highlights Only**, and click **Copy JSON** (`schema: "pf2e-flow-storyboard/v1"`).
+- **1-Click Campaign Backup & Supabase Cloud Sync (`Party → Backup & Cloud Sync`):** Export/import a single campaign `.json` file containing your roster, visual profiles, player assignments, monster library, planned encounters, custom spell DB, and all fight sessions—or enter a **Campaign Code** for manual Push/Pull and 2-second debounced **Auto-Sync**.
+- **Real-Time 2-Way Campaign Hub Sync (`Battle → Hub` & [`docs/HUB_INTEGRATION.md`](docs/HUB_INTEGRATION.md)):** Connect an external Django + React Campaign Hub via `POST /functions/v1/hub-sync` + Supabase Realtime to push encounters, HP, turns, conditions, and hidden visibility directly into Owlbear Rodeo while subscribing to live OBR combat logs and PC vitals. Includes copy-paste **Pairing JSON**, **Django**, and **React** snippets plus a **Test Live Ping** button.
+- **Anonymous In-App Feedback (`Feedback` button):** Available to both GM and Players in the header; posts to the `submit-feedback` Supabase Edge Function (archiving in `public.feedback_submissions` and opening a labeled GitHub Issue without requiring a GitHub account).
+
+---
+
+## Keyboard Shortcuts & Troubleshooting
+
+| Shortcut | Action |
+| --- | --- |
+| `Ctrl+Z` / `Cmd+Z` | Undo last logged combat beat or resolved GM save (outside text inputs) |
+| `Esc` | Close active modal (Help, Hub Sync, Feedback, 10-Min Rest) |
+
+### Common Questions
+- **Pathbuilder 2e URL imports:** Direct URL refresh works for CORS-friendly raw HTTPS JSON hosts (e.g., raw GitHub Gists). Because `pathbuilder2e.com/json.php?id=...` currently sits behind a Cloudflare browser challenge, open the `json.php` URL in your browser and copy-paste or save the JSON into **Party**.
+- **Player doesn't see their sheet:** GM should open **Party → Player Connections**, attach the character to the player's OBR display name, and click **Push** (or the player can click **Sync Sheet from GM** on their **Sheet** tab).
+- **Token missing from Target / Caster dropdown:** Make sure the token is on Owlbear Rodeo's **`CHARACTER`** layer and visible to players.
+- **Full-Screen Console says "Waiting for OBR…":** Keep your Owlbear Rodeo GM tab open (it hosts the Realtime bridge) and click the status pill to re-sync.
+
+---
+
+## Architecture, Project Structure & Deployment
+
+### Core Principles
+- **Zero OBR Room Metadata:** All campaign and session state lives in IndexedDB (`pf2e-flow-fight-tracker`, `DB_VERSION = 5`, with `localStorage` fallback).
+- **Real-Time Sync:** Player ↔ GM handoffs travel over `OBR.broadcast`; GM Battle Console & Campaign Hub sync travel over secret-scoped Supabase Realtime Broadcast (`pf2e-battle:<room>:<secret>`).
+- **Supabase Backend Objects:**
+  - `public.pf2e_spells`, `public.pf2e_combat_actions`, `public.pf2e_monsters` (RLS enabled, public read; synced on startup with offline fallbacks)
+  - `public.feedback_submissions` (RLS enabled; written via `submit-feedback` Edge Function)
+  - `private.campaigns` + `public.save_campaign(p_code, p_payload)` / `public.get_campaign(p_code)` RPCs
+  - Edge Functions: `submit-feedback` & `hub-sync`
+
+### Project Structure
 
 ```text
-.github/workflows/
-  deploy.yml                             # SHA-256 compatible GitHub Pages build & deploy workflow
+.github/workflows/deploy.yml             # GitHub Pages build & deploy workflow
+docs/HUB_INTEGRATION.md                  # pf2e-flow-hub/v1 Django + React real-time integration spec
 public/
-  icon.svg                               # Extension & tool icon
-  manifest.json                          # OBR v1 manifest (rewritten to subpath on production build)
-supabase/functions/submit-feedback/
-  index.ts                               # Deno Edge Function: saves feedback & creates GitHub Issues
+  icon.svg                               # Transparent-background Hub compass mask for OBR toolbar/tools
+  logo.svg                               # Full-color Hub compass emblem for OBR card, header & favicon
+  manifest.json                          # OBR v1 manifest (subpath-rewritten on production build)
+supabase/functions/
+  submit-feedback/index.ts               # Anonymous feedback → Supabase + GitHub Issues
+  hub-sync/index.ts                      # Authenticated HTTP → Supabase Realtime relay for external Hubs
 src/
   App.tsx                                # Role-aware shell, IndexedDB hydration, OBR broadcast & Cloud Sync
-  main.tsx                               # React entry point
-  styles.css                             # Dark theme tailored for 420x640 OBR popover
-  vite-env.d.ts                          # Vite client & VITE_SUPABASE_* env typings
+  styles.css                             # Obsidian & amber PF2e theme, <details> disclosures & <dialog> modals
   core/
-    aonCatalogSync.ts                    # Supabase AoN spell/action catalog sync + offline PF2e feat action fallback
-    cloudSync.ts                         # Optional Supabase client & save_campaign/get_campaign RPC wrappers
-    constants.ts                         # Extension ID, broadcast channels, DB version, URLs & degree metadata
+    aonCatalogSync.ts                    # Supabase AoN spell, combat action & bestiary sync
+    battleRealtimeBridge.ts              # Secret-scoped 2-way Supabase Realtime bridge (chunked)
+    cloudSync.ts                         # Optional Supabase campaign Cloud Sync RPC wrappers
+    constants.ts                         # Extension ID, channels, endpoints, DB version & degree metadata
     storage.ts                           # IndexedDB (v5) + localStorage fallback & campaign backup/restore
-    types.ts                             # Shared domain types (Sheets, FightSessions, Events, Backups)
+    types.ts                             # Shared domain types
   features/
-    aoe/
-      pf2eGrid.ts                        # Pure PF2e 5-10-5 grid math (Burst, Cone, Emanation, Line)
-      aoeTool.ts                         # OBR custom tool/mode, serialized local preview & CAST_FLASH renderer
-    combat/
-      CombatActionPanel.tsx              # Physical-dice Strike/Spell/Tactical/Reaction logger, Draw/Stow & AoE UI
-      ConditionChips.tsx                 # Toggleable condition chips + auto-derived Bloodied badge
-      FightSessionBar.tsx                # Active fight selector & inline New Fight creator
-      conditions.ts                      # PF2e conditions, Reaction presets & Tactical action rules
-      turnEconomy.ts                     # Pure 3-action pips, Agile/Standard MAP & Shield Block math
-    feedback/
-      FeedbackDrawer.tsx                 # Anonymous Supabase feedback modal + pre-filled GitHub Issue fallback
-    gm/
-      GmPartyPanel.tsx                   # GM roster, URL refresh, player↔sheet/pet linking, Backup & Cloud Sync
-      GmSaveQueue.tsx                    # GM incoming SAVE_REQUESTED queue & IRL save resolution
-    obr/
-      broadcast.ts                       # Typed OBR.broadcast helpers + standalone event bus
-      contextMenu.ts                     # "Log Attack / Spell on Target" CHARACTER context menu
-      movementTracker.ts                 # Debounced CHARACTER token drag & 5-10-5 staging capture
-      tokens.ts                          # CHARACTER token reader with multi-square footprint detection
-      useObrContext.ts                   # OBR lifecycle, role, roomId, scene tokens & live party hook
-    pathbuilder/
-      parser.ts                          # Pathbuilder 2e JSON parser, build.focus, stowed gear & companions
-      PathbuilderPanel.tsx               # Player-scoped sheet, Ready/Stowed toggles, slot/focus tracker & visuals
-      spellDict.ts                       # Built-in 35+ PF2e Spell DB + IndexedDB custom spell cache
-      urlFetcher.ts                      # URL normalizer & no-store fetcher with dev proxy fallback
-    storyboard/
-      flowCompiler.ts                    # Flow-ready JSON storyboard compiler (sessions, reactions, movement, conditions)
-      StoryboardPanel.tsx                # Active/archived fight selector, Highlights Only toggle & Copy JSON
+    aoe/                                 # PF2e 5-10-5 grid math & live OBR local preview + CAST_FLASH
+    battle/                              # Battle Tracker, Encounter Planner, Import/Export, HubSyncDrawer & ?view=battle Console
+    combat/                              # Streamlined CombatActionPanel, compact ConditionChips, MAP, Shield Block, Undo & Rest
+    feedback/                            # Anonymous Feedback modal
+    gm/                                  # GM Party Roster, Player Connections & Pending Saves Queue
+    help/                                # Searchable in-app HelpModal (<dialog>) & structured user guide
+    obr/                                 # Broadcast helpers, context menu, movement tracker & token reader
+    pathbuilder/                         # Pathbuilder 2e parser, focus spells, stowed gear & Spell DB
+    storyboard/                          # Flow JSON compiler & StoryboardPanel
 ```
 
----
+### Local Development & GitHub Pages Secrets
 
-## Deployment & Configuration
-
-### GitHub Pages & Cloud Sync Secrets
-1. In GitHub: **Settings → Pages → Build and deployment → Source** → **GitHub Actions**.
-2. To enable **Cloud Sync** on the hosted build, add these **Repository Secrets** under **Settings → Secrets and variables → Actions** and re-run **Deploy to GitHub Pages**:
-   - `VITE_SUPABASE_URL`
-   - `VITE_SUPABASE_PUBLISHABLE_KEY`
-3. In Supabase (**Edge Functions → Secrets**), add `GITHUB_TOKEN` (fine-grained PAT with `Issues: Read & Write` on this repo) so anonymous feedback submissions also auto-create GitHub Issues.
-
-### Supabase Backend Objects
-- `public.pf2e_spells` (RLS enabled, public read for `anon`/`authenticated`; synced on startup for AoN spells, AoE shapes, variants & links)
-- `public.pf2e_combat_actions` (RLS enabled, public read for `anon`/`authenticated`; synced on startup for AoN feat/combat actions & MAP rules)
-- `public.pf2e_monsters` (RLS enabled, public read for `anon`/`authenticated`; synced on startup for PF2e Bestiary monsters, strikes, spells & abilities)
-- `public.feedback_submissions` (RLS enabled, `anon`/`authenticated` revoked; written only by `submit-feedback` Edge Function via `service_role`)
-- `private.campaigns` (RLS enabled, private schema) + `public.save_campaign(p_code, p_payload)` and `public.get_campaign(p_code)` RPCs
-
-### Local Development
-```bash
+```cmd
 npm install
-npm run dev       # Vite dev server at http://localhost:5173 (CORS enabled + /api/sheet-proxy)
-npm run typecheck # tsc --noEmit
-npm run build     # tsc -b && vite build (emits GitHub Pages subpath manifest in dist/)
+npm run dev       &:: Vite dev server at http://localhost:5173 (CORS enabled + /api/sheet-proxy)
+npm run typecheck &:: tsc --noEmit
+npm run build     &:: tsc -b && vite build (emits GitHub Pages subpath manifest in dist/)
 ```
 
-### Load in Owlbear Rodeo 2.0
-- **Hosted (GitHub Pages):** `https://kammenko.github.io/PF2e-Flow-Fight-Tracker/manifest.json`
-- **Local Dev:** `http://localhost:5173/manifest.json`
-- **Standalone Preview:** Open `http://localhost:5173/` directly in a browser and use the **Role: PLAYER / GM** toggle in the header.
-
----
-
-## Notes on Pathbuilder 2e URL Imports
-- Direct URL refresh works out of the box for CORS-friendly or raw HTTPS JSON hosts (e.g., raw GitHub Gists).
-- `pathbuilder2e.com/json.php?id=...` currently gates automated/proxy requests behind a Cloudflare browser challenge; when importing directly from Pathbuilder, open the `json.php` URL in your browser and copy-paste or save the JSON file into the **Party** tab.
+1. In GitHub: **Settings → Pages → Build and deployment → Source** → **GitHub Actions**.
+2. Add Repository Secrets `VITE_SUPABASE_URL` and `VITE_SUPABASE_PUBLISHABLE_KEY` to enable Cloud Sync, Live Bestiary/AoN Catalog Sync, and Full-Screen Console / Hub Sync on GitHub Pages.
+3. In Supabase (**Edge Functions → Secrets**), add `GITHUB_TOKEN` (fine-grained PAT with `Issues: Read & Write`) so anonymous feedback submissions automatically open GitHub Issues.

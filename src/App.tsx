@@ -8,6 +8,7 @@ import {
   PawPrint,
   MessageSquarePlus,
   Flame,
+  HelpCircle,
 } from "lucide-react";
 import { LOGO_URL } from "./core/constants";
 import { createDefaultFightSession, localStore } from "./core/storage";
@@ -97,6 +98,7 @@ import { GmSaveQueue } from "./features/gm/GmSaveQueue";
 import { GmPartyPanel } from "./features/gm/GmPartyPanel";
 import { StoryboardPanel } from "./features/storyboard/StoryboardPanel";
 import { FeedbackDrawer } from "./features/feedback/FeedbackDrawer";
+import { HelpModal } from "./features/help/HelpModal";
 import { BattleTrackerPanel } from "./features/battle/BattleTrackerPanel";
 import {
   advanceBattleTurn,
@@ -157,6 +159,7 @@ export function App() {
   >({});
   const [latestEventId, setLatestEventId] = useState<string | undefined>(undefined);
   const [feedbackOpen, setFeedbackOpen] = useState<boolean>(false);
+  const [helpOpen, setHelpOpen] = useState<boolean>(false);
   const [turnEconomyByChar, setTurnEconomyByChar] = useState<
     Record<string, TurnEconomyState>
   >({});
@@ -2138,6 +2141,15 @@ export function App() {
           <button
             type="button"
             className="btn btn-ghost btn-xs"
+            onClick={() => setHelpOpen(true)}
+            aria-label="Open help guide"
+            title="Help & User Guide (?)"
+          >
+            <HelpCircle size={13} />
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost btn-xs"
             onClick={() => setFeedbackOpen(true)}
             title="Submit a suggestion or bug report"
           >
@@ -2512,6 +2524,10 @@ export function App() {
           onApply={handleApplyTenMinRest}
           onClose={() => setRestModalOpen(false)}
         />
+      )}
+
+      {helpOpen && (
+        <HelpModal role={obr.role} onClose={() => setHelpOpen(false)} />
       )}
 
       {feedbackOpen && (

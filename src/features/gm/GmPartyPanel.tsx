@@ -1100,93 +1100,96 @@ export function GmPartyPanel({
         )}
       </section>
 
-      {/* Roster Library */}
+      {/* Roster Library (Collapsible) */}
       {characters.length > 0 && (
-        <section className="card">
-          <div className="card-header">
-            <h3 className="card-title">Sheet Library ({characters.length})</h3>
-          </div>
-          <div className="list-stack">
-            {characters.map((sheet) => {
-              const kind = sheet.sheetKind ?? "character";
-              const owners = playerRows
-                .filter((r) => r.characterKeys.includes(sheet.characterKey))
-                .map((r) => r.playerName);
+        <details className="disclosure">
+          <summary>
+            <span className="disclosure-summary-main">Sheet Library</span>
+            <span className="badge">{characters.length}</span>
+          </summary>
+          <div className="disclosure-body">
+            <div className="list-stack">
+              {characters.map((sheet) => {
+                const kind = sheet.sheetKind ?? "character";
+                const owners = playerRows
+                  .filter((r) => r.characterKeys.includes(sheet.characterKey))
+                  .map((r) => r.playerName);
 
-              return (
-                <div key={sheet.characterKey} className="list-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div className="row-title">
-                      {sheet.name}{" "}
-                      <span className="pill">{SHEET_KIND_LABELS[kind]}</span>
+                return (
+                  <div key={sheet.characterKey} className="list-row">
+                    <div style={{ minWidth: 0 }}>
+                      <div className="row-title">
+                        {sheet.name}{" "}
+                        <span className="pill">{SHEET_KIND_LABELS[kind]}</span>
+                      </div>
+                      <div className="row-sub">
+                        Lv {sheet.level} {sheet.className}
+                        {owners.length > 0
+                          ? ` · ${owners.join(", ")}`
+                          : " · Unassigned"}
+                      </div>
                     </div>
-                    <div className="row-sub">
-                      Lv {sheet.level} {sheet.className}
-                      {owners.length > 0
-                        ? ` · ${owners.join(", ")}`
-                        : " · Unassigned"}
-                    </div>
-                  </div>
-                  <div className="btn-row">
-                    <select
-                      className="select select-compact"
-                      aria-label={`Sheet type for ${sheet.name}`}
-                      value={kind}
-                      onChange={(e) =>
-                        onUpdateCharacter({
-                          ...sheet,
-                          sheetKind: e.target.value as SheetKind,
-                        })
-                      }
-                    >
-                      <option value="character">PC</option>
-                      <option value="companion">Comp</option>
-                      <option value="familiar">Fam</option>
-                      <option value="eidolon">Eid</option>
-                      <option value="pet">Pet</option>
-                    </select>
-                    {sheet.sourceUrl && (
+                    <div className="btn-row">
+                      <select
+                        className="select select-compact"
+                        aria-label={`Sheet type for ${sheet.name}`}
+                        value={kind}
+                        onChange={(e) =>
+                          onUpdateCharacter({
+                            ...sheet,
+                            sheetKind: e.target.value as SheetKind,
+                          })
+                        }
+                      >
+                        <option value="character">PC</option>
+                        <option value="companion">Comp</option>
+                        <option value="familiar">Fam</option>
+                        <option value="eidolon">Eid</option>
+                        <option value="pet">Pet</option>
+                      </select>
+                      {sheet.sourceUrl && (
+                        <button
+                          type="button"
+                          className="btn-icon"
+                          disabled={refreshingKey === sheet.characterKey}
+                          onClick={() => void handleRefreshSheet(sheet)}
+                          title="Refresh from URL"
+                        >
+                          <RefreshCw
+                            size={12}
+                            className={
+                              refreshingKey === sheet.characterKey ? "spin" : ""
+                            }
+                          />
+                        </button>
+                      )}
                       <button
                         type="button"
                         className="btn-icon"
-                        disabled={refreshingKey === sheet.characterKey}
-                        onClick={() => void handleRefreshSheet(sheet)}
-                        title="Refresh from URL"
+                        onClick={() => onDeleteCharacter(sheet.characterKey)}
+                        title="Delete sheet from GM roster"
                       >
-                        <RefreshCw
-                          size={12}
-                          className={
-                            refreshingKey === sheet.characterKey ? "spin" : ""
-                          }
-                        />
+                        <Trash2 size={12} />
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn-icon"
-                      onClick={() => onDeleteCharacter(sheet.characterKey)}
-                      title="Delete sheet from GM roster"
-                    >
-                      <Trash2 size={12} />
-                    </button>
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
-        </section>
+        </details>
       )}
 
-      {/* GM Exploration Rest & Daily Prep Controls */}
+      {/* GM Exploration Rest & Daily Prep Controls (Collapsible) */}
       {characters.length > 0 && (onPartyTenMinRest || onPartyDailyPrep) && (
-        <section className="card">
-          <div className="card-header">
-            <h3 className="card-title">
-              <Coffee size={14} /> Party Rest &amp; Daily Prep
-            </h3>
+        <details className="disclosure">
+          <summary>
+            <span className="disclosure-summary-main">
+              <Coffee size={13} /> Party Rest &amp; Daily Prep
+            </span>
             <span className="badge">{characters.length} sheets</span>
-          </div>
-          <div className="stack-xs">
+          </summary>
+          <div className="disclosure-body">
             <label className="checkbox-row">
               <input
                 type="checkbox"
@@ -1250,101 +1253,97 @@ export function GmPartyPanel({
               </div>
             )}
           </div>
-        </section>
+        </details>
       )}
 
-      {/* 1-Click Campaign Backup / Restore */}
-      <section className="card">
-        <div className="card-header">
-          <h3 className="card-title">Campaign Backup</h3>
-          <span className="badge">
-            {characters.length} sheets · {fightSessionsCount} fights
+      {/* Campaign Backup & Optional Cloud Sync (Unified Collapsible) */}
+      <details className="disclosure">
+        <summary>
+          <span className="disclosure-summary-main">
+            <Cloud size={13} /> Backup &amp; Cloud Sync
           </span>
-        </div>
-        <div className="two-col">
-          <button
-            type="button"
-            className="btn btn-secondary btn-xs"
-            onClick={handleExportCampaignFile}
-          >
-            <Download size={12} /> Export Campaign JSON
-          </button>
-          <label className="btn btn-secondary btn-xs file-btn">
-            <Upload size={12} /> Import Campaign JSON
-            <input
-              type="file"
-              accept=".json,application/json"
-              onChange={handleImportCampaignFile}
-              hidden
-            />
-          </label>
-        </div>
-      </section>
-
-      {/* Optional Supabase Cloud Sync (hidden gracefully when env vars are unset) */}
-      {cloudAvailable && (
-        <section className="card">
-          <div className="card-header">
-            <h3 className="card-title">
-              <Cloud size={14} /> Cloud Sync
-            </h3>
-            {lastCloudSyncedAt && (
-              <span className="cloud-sync-status">
-                Synced{" "}
-                {new Date(lastCloudSyncedAt).toLocaleTimeString([], {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
-              </span>
-            )}
-          </div>
-
-          <div className="stack-xs">
-            <label className="field-label" htmlFor="cloud-campaign-code">
-              Campaign Code (OBR Room ID or GM Passphrase)
-            </label>
-            <input
-              id="cloud-campaign-code"
-              className="input input-xs"
-              type="text"
-              placeholder="e.g. abomination-vaults-thursday"
-              value={cloudCampaignCode}
-              onChange={(e) => onChangeCloudCode(e.target.value)}
-            />
-
-            <div className="two-col">
-              <button
-                type="button"
-                className="btn btn-primary btn-xs"
-                disabled={isCloudBusy || cloudCampaignCode.trim().length < 4}
-                onClick={() => void onPushToCloud()}
-              >
-                <CloudUpload size={12} />{" "}
-                {isCloudBusy ? "Syncing..." : "Push to Cloud"}
-              </button>
-              <button
-                type="button"
-                className="btn btn-secondary btn-xs"
-                disabled={isCloudBusy || cloudCampaignCode.trim().length < 4}
-                onClick={() => void onPullFromCloud()}
-              >
-                <CloudDownload size={12} /> Pull from Cloud
-              </button>
-            </div>
-
-            <label className="checkbox-row">
+          {lastCloudSyncedAt ? (
+            <span className="cloud-sync-status">
+              Synced{" "}
+              {new Date(lastCloudSyncedAt).toLocaleTimeString([], {
+                hour: "2-digit",
+                minute: "2-digit",
+              })}
+            </span>
+          ) : (
+            <span className="badge">
+              {characters.length} sheets · {fightSessionsCount} fights
+            </span>
+          )}
+        </summary>
+        <div className="disclosure-body">
+          <div className="two-col">
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={handleExportCampaignFile}
+            >
+              <Download size={12} /> Export JSON
+            </button>
+            <label className="btn btn-secondary btn-xs file-btn">
+              <Upload size={12} /> Import JSON
               <input
-                type="checkbox"
-                checked={autoSyncEnabled}
-                onChange={(e) => onToggleAutoSync(e.target.checked)}
+                type="file"
+                accept=".json,application/json"
+                onChange={handleImportCampaignFile}
+                hidden
               />
-              <span>Auto-Sync changes to cloud (2s debounce)</span>
             </label>
-
-            {cloudError && <p className="alert alert-error">{cloudError}</p>}
           </div>
-        </section>
-      )}
+
+          {cloudAvailable && (
+            <div className="stack-xs" style={{ paddingTop: 6, borderTop: "1px solid var(--border)" }}>
+              <label className="field-label" htmlFor="cloud-campaign-code">
+                Cloud Campaign Code (OBR Room ID or Passphrase)
+              </label>
+              <input
+                id="cloud-campaign-code"
+                className="input input-xs"
+                type="text"
+                placeholder="e.g. abomination-vaults-thursday"
+                value={cloudCampaignCode}
+                onChange={(e) => onChangeCloudCode(e.target.value)}
+              />
+
+              <div className="two-col">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-xs"
+                  disabled={isCloudBusy || cloudCampaignCode.trim().length < 4}
+                  onClick={() => void onPushToCloud()}
+                >
+                  <CloudUpload size={12} />{" "}
+                  {isCloudBusy ? "Syncing..." : "Push to Cloud"}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  disabled={isCloudBusy || cloudCampaignCode.trim().length < 4}
+                  onClick={() => void onPullFromCloud()}
+                >
+                  <CloudDownload size={12} /> Pull from Cloud
+                </button>
+              </div>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={autoSyncEnabled}
+                  onChange={(e) => onToggleAutoSync(e.target.checked)}
+                />
+                <span>Auto-Sync changes to cloud (2s debounce)</span>
+              </label>
+
+              {cloudError && <p className="alert alert-error">{cloudError}</p>}
+            </div>
+          )}
+        </div>
+      </details>
     </div>
   );
 }

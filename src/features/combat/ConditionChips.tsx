@@ -34,6 +34,7 @@ export function ConditionChips({
   onUpdateCharacter,
   compact = false,
 }: ConditionChipsProps) {
+  const [trayOpen, setTrayOpen] = useState(false);
   const [addMode, setAddMode] = useState<"none" | "cond" | "persistent">("none");
   const [condName, setCondName] = useState<string>("Sickened");
   const [condVal, setCondVal] = useState<string>("1");
@@ -105,9 +106,25 @@ export function ConditionChips({
     (c) => !baseLowerSet.has(c.name.toLowerCase())
   );
 
+  const activeToggleables = TOGGLEABLE_CONDITIONS.filter((cond) =>
+    cond === "Dying" ? (character.dying ?? 0) > 0 : byLower.has(cond.toLowerCase())
+  );
+  const hasAnyActive =
+    bloodied ||
+    activeToggleables.length > 0 ||
+    extraConditions.length > 0 ||
+    persistentList.length > 0;
+  const showFullPicker = !compact || trayOpen;
+
   return (
     <div className="stack-xs">
-      <div className={`condition-chip-row ${compact ? "condition-chip-row-compact" : ""}`}>
+      <div
+        className={
+          compact
+            ? "compact-status-bar"
+            : "condition-chip-row"
+        }
+      >
         {bloodied && (
           <span
             className="cond-chip cond-chip-bloodied"
@@ -117,7 +134,7 @@ export function ConditionChips({
           </span>
         )}
 
-        {TOGGLEABLE_CONDITIONS.map((cond) => {
+        {(showFullPicker ? TOGGLEABLE_CONDITIONS : activeToggleables).map((cond) => {
           if (cond === "Dying") {
             const dyingVal = character.dying ?? 0;
             const isActive = dyingVal > 0;
@@ -247,25 +264,50 @@ export function ConditionChips({
           </span>
         ))}
 
-        <button
-          type="button"
-          className={`cond-chip ${addMode === "cond" ? "cond-chip-active" : ""}`}
-          onClick={() => setAddMode((m) => (m === "cond" ? "none" : "cond"))}
-          title="Add valued condition (Sickened, Slowed, Drained...) or timed buff (Bless 10 rds)"
-        >
-          <Clock size={10} /> + Cond / Buff
-        </button>
+        {compact && !trayOpen && !hasAnyActive && (
+          <span className="compact-status-muted">No active conditions</span>
+        )}
 
-        <button
-          type="button"
-          className={`cond-chip ${addMode === "persistent" ? "cond-chip-persistent" : ""}`}
-          onClick={() =>
-            setAddMode((m) => (m === "persistent" ? "none" : "persistent"))
-          }
-          title="Add Persistent Damage (e.g. 1d6 Fire, DC 15)"
-        >
-          <Flame size={10} /> + Persistent
-        </button>
+        {showFullPicker && (
+          <>
+            <button
+              type="button"
+              className={`cond-chip ${addMode === "cond" ? "cond-chip-active" : ""}`}
+              onClick={() => setAddMode((m) => (m === "cond" ? "none" : "cond"))}
+              title="Add valued condition (Sickened, Slowed, Drained...) or timed buff (Bless 10 rds)"
+            >
+              <Clock size={10} /> + Buff / Cond
+            </button>
+
+            <button
+              type="button"
+              className={`cond-chip ${addMode === "persistent" ? "cond-chip-persistent" : ""}`}
+              onClick={() =>
+                setAddMode((m) => (m === "persistent" ? "none" : "persistent"))
+              }
+              title="Add Persistent Damage (e.g. 1d6 Fire, DC 15)"
+            >
+              <Flame size={10} /> + Persistent
+            </button>
+          </>
+        )}
+
+        {compact && (
+          <button
+            type="button"
+            className={`link-toggle-btn ${trayOpen ? "link-toggle-btn-active" : ""}`}
+            style={{ marginLeft: "auto" }}
+            aria-expanded={trayOpen}
+            onClick={() => {
+              setTrayOpen((v) => {
+                if (v) setAddMode("none");
+                return !v;
+              });
+            }}
+          >
+            {trayOpen ? "Done" : "+ Conditions"}
+          </button>
+        )}
       </div>
 
       {addMode === "cond" && (

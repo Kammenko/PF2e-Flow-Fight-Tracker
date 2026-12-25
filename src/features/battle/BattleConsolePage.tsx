@@ -7,6 +7,7 @@ import {
   Eye,
   EyeOff,
   Film,
+  HelpCircle,
   Plug,
   RefreshCw,
   ShieldAlert,
@@ -60,6 +61,7 @@ import { getBestiaryTemplates } from "./monsterCatalog";
 import { BattleTrackerPanel } from "./BattleTrackerPanel";
 import { EncounterPlannerPanel } from "./EncounterPlannerPanel";
 import { HubSyncDrawer } from "./HubSyncDrawer";
+import { HelpModal } from "../help/HelpModal";
 import { MonsterLibraryPanel } from "./MonsterLibraryPanel";
 import { normalizeConditions } from "../combat/conditions";
 import { applyBattleOutcomeToCombatants } from "../../core/reviewFixHelpers";
@@ -108,6 +110,7 @@ export function BattleConsolePage() {
   const [selectedTarget, setSelectedTarget] = useState<TokenRef | null>(null);
   const [selectedEncounterId, setSelectedEncounterId] = useState<string>("");
   const [hubDrawerOpen, setHubDrawerOpen] = useState(false);
+  const [helpOpen, setHelpOpen] = useState(false);
 
   // Standalone between-session Cloud Sync state
   const [campaignCode, setCampaignCode] = useState<string>(() => loadSavedCampaignCode());
@@ -591,6 +594,15 @@ export function BattleConsolePage() {
               </div>
             )
           )}
+          <button
+            type="button"
+            className="btn btn-ghost btn-xs"
+            onClick={() => setHelpOpen(true)}
+            aria-label="Open help guide"
+            title="Help & User Guide (?)"
+          >
+            <HelpCircle size={14} />
+          </button>
         </div>
       </header>
 
@@ -936,6 +948,8 @@ export function BattleConsolePage() {
           />
         </main>
       )}
+
+      {helpOpen && <HelpModal role="GM" onClose={() => setHelpOpen(false)} />}
 
       {hubDrawerOpen && locInfo.roomId && locInfo.secret && (
         <HubSyncDrawer

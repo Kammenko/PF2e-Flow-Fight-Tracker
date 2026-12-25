@@ -355,101 +355,113 @@ export function BattleTrackerPanel({
             </div>
           </div>
 
-          {/* Player Visibility Toggles */}
-          <div className="visibility-strip">
-            <button
-              type="button"
-              className={`cond-chip ${vis.showInitiativeToPlayers ? "cond-chip-active" : ""}`}
-              onClick={() =>
-                updateVisibility({
-                  showInitiativeToPlayers: !vis.showInitiativeToPlayers,
-                })
-              }
-              title="Toggle whether Players can see the Initiative list"
-            >
-              {vis.showInitiativeToPlayers ? <Eye size={10} /> : <EyeOff size={10} />}{" "}
-              {vis.showInitiativeToPlayers ? "Init: Shown" : "Init: Hidden"}
-            </button>
-            <button
-              type="button"
-              className="cond-chip cond-chip-active"
-              onClick={() => updateVisibility({ playerMonsterHp: nextHpMode })}
-              title="Cycle how Players see Monster HP (Bar / Exact / Hidden)"
-            >
-              {HP_MODE_LABELS[vis.playerMonsterHp]}
-            </button>
-            <button
-              type="button"
-              className={`cond-chip ${vis.showMapOverlaysToPlayers ? "cond-chip-active" : ""}`}
-              onClick={() =>
-                updateVisibility({
-                  showMapOverlaysToPlayers: !vis.showMapOverlaysToPlayers,
-                })
-              }
-              title="Toggle on-map HP/condition overlays for Players"
-            >
-              Map Chips: {vis.showMapOverlaysToPlayers ? "On" : "Off"}
-            </button>
-          </div>
+          {/* Collapsible GM Visibility, Initiative Tools & Reinforcements */}
+          <details className="disclosure disclosure-subtle">
+            <summary>
+              <span className="disclosure-summary-main">
+                Controls &amp; Visibility
+              </span>
+              <span className="row-sub">
+                {vis.showInitiativeToPlayers ? "Init On" : "Init Hidden"} ·{" "}
+                {HP_MODE_LABELS[vis.playerMonsterHp]}
+              </span>
+            </summary>
+            <div className="disclosure-body">
+              <div className="visibility-strip">
+                <button
+                  type="button"
+                  className={`cond-chip ${vis.showInitiativeToPlayers ? "cond-chip-active" : ""}`}
+                  onClick={() =>
+                    updateVisibility({
+                      showInitiativeToPlayers: !vis.showInitiativeToPlayers,
+                    })
+                  }
+                  title="Toggle whether Players can see the Initiative list"
+                >
+                  {vis.showInitiativeToPlayers ? <Eye size={10} /> : <EyeOff size={10} />}{" "}
+                  {vis.showInitiativeToPlayers ? "Init: Shown" : "Init: Hidden"}
+                </button>
+                <button
+                  type="button"
+                  className="cond-chip cond-chip-active"
+                  onClick={() => updateVisibility({ playerMonsterHp: nextHpMode })}
+                  title="Cycle how Players see Monster HP (Bar / Exact / Hidden)"
+                >
+                  {HP_MODE_LABELS[vis.playerMonsterHp]}
+                </button>
+                <button
+                  type="button"
+                  className={`cond-chip ${vis.showMapOverlaysToPlayers ? "cond-chip-active" : ""}`}
+                  onClick={() =>
+                    updateVisibility({
+                      showMapOverlaysToPlayers: !vis.showMapOverlaysToPlayers,
+                    })
+                  }
+                  title="Toggle on-map HP/condition overlays for Players"
+                >
+                  Map Chips: {vis.showMapOverlaysToPlayers ? "On" : "Off"}
+                </button>
+              </div>
 
-          {/* Quick Initiative & Add Monster Strip */}
-          <div className="card-header" style={{ flexWrap: "wrap", gap: 4 }}>
-            <div className="btn-row">
-              <button
-                type="button"
-                className="btn btn-secondary btn-xs"
-                onClick={onRollNpcInit}
-                title="Roll 1d20 + Perception for all NPCs without initiative"
-              >
-                <Dices size={11} /> Roll NPC Init
-              </button>
-              <button
-                type="button"
-                className="btn btn-ghost btn-xs"
-                onClick={onSortInit}
-                title="Sort combatants descending by Initiative"
-              >
-                Sort
-              </button>
+              <div className="card-header" style={{ flexWrap: "wrap", gap: 4 }}>
+                <div className="btn-row">
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    onClick={onRollNpcInit}
+                    title="Roll 1d20 + Perception for all NPCs without initiative"
+                  >
+                    <Dices size={11} /> Roll NPC Init
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    onClick={onSortInit}
+                    title="Sort combatants descending by Initiative"
+                  >
+                    Sort
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs"
+                  onClick={onEndBattle}
+                  title="End active battle (keeps Fight Session log for Flow)"
+                >
+                  <Square size={10} /> End Battle
+                </button>
+              </div>
+
+              <div className="inline-add-row">
+                <select
+                  className="select input-xs"
+                  value={quickMonsterId}
+                  onChange={(e) => setQuickMonsterId(e.target.value)}
+                >
+                  <option value="">+ Drop-in reinforcement monster...</option>
+                  {allTemplates.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      Lv {t.level} · {t.name} (HP {t.maxHp}, AC {t.ac})
+                    </option>
+                  ))}
+                </select>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  disabled={!quickMonsterId}
+                  onClick={() => {
+                    const tpl = allTemplates.find((t) => t.id === quickMonsterId);
+                    if (tpl) {
+                      onAddMonsterToLiveBattle(tpl);
+                      setQuickMonsterId("");
+                    }
+                  }}
+                >
+                  <Plus size={11} /> Add
+                </button>
+              </div>
             </div>
-            <button
-              type="button"
-              className="btn btn-ghost btn-xs"
-              onClick={onEndBattle}
-              title="End active battle (keeps Fight Session log for Flow)"
-            >
-              <Square size={10} /> End Battle
-            </button>
-          </div>
-
-          <div className="inline-add-row">
-            <select
-              className="select input-xs"
-              value={quickMonsterId}
-              onChange={(e) => setQuickMonsterId(e.target.value)}
-            >
-              <option value="">+ Drop-in reinforcement monster...</option>
-              {allTemplates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  Lv {t.level} · {t.name} (HP {t.maxHp}, AC {t.ac})
-                </option>
-              ))}
-            </select>
-            <button
-              type="button"
-              className="btn btn-secondary btn-xs"
-              disabled={!quickMonsterId}
-              onClick={() => {
-                const tpl = allTemplates.find((t) => t.id === quickMonsterId);
-                if (tpl) {
-                  onAddMonsterToLiveBattle(tpl);
-                  setQuickMonsterId("");
-                }
-              }}
-            >
-              <Plus size={11} /> Add
-            </button>
-          </div>
+          </details>
         </section>
 
         {/* Grimoire-Style Live Combatant Rows */}

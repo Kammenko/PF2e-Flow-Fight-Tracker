@@ -223,6 +223,9 @@ export function CombatActionPanel({
   const [shieldBlockOpen, setShieldBlockOpen] = useState<boolean>(false);
   const [incomingBlockDamage, setIncomingBlockDamage] = useState<string>("");
   const [persistentReminderDue, setPersistentReminderDue] = useState<boolean>(false);
+  const [showTargetVis, setShowTargetVis] = useState<boolean>(false);
+  const [showDmgMath, setShowDmgMath] = useState<boolean>(false);
+  const [showNotes, setShowNotes] = useState<boolean>(false);
   const [dyingCritToggle, setDyingCritToggle] = useState<boolean>(false);
 
   // AoE configuration state
@@ -942,18 +945,6 @@ export function CombatActionPanel({
 
   return (
     <div className="panel-stack">
-      {/* Named Fight Session Selector (GM) */}
-      {isGm && fightSessions.length > 0 && (
-        <FightSessionBar
-          sessions={fightSessions}
-          selectedSessionId={activeSessionId}
-          activeSessionId={activeSessionId}
-          label="Active fight session"
-          onSelectSession={onSelectActiveSession}
-          onCreateSession={onCreateFightSession}
-        />
-      )}
-
       {/* 3-Action Pip Bar (◆ ◆ ◆) + Reaction (↺) + End Turn */}
       <div className="turn-bar" aria-label="Turn action economy">
         <div className="turn-pips">
@@ -1212,14 +1203,14 @@ export function CombatActionPanel({
           className={`seg-btn ${mode === "spell_attack" ? "seg-active" : ""}`}
           onClick={() => setMode("spell_attack")}
         >
-          <Wand2 size={13} /> Spell / Focus
+          <Wand2 size={13} /> Spell
         </button>
         <button
           type="button"
           className={`seg-btn ${mode === "aoe" ? "seg-active" : ""}`}
           onClick={() => setMode("aoe")}
         >
-          <Flame size={13} /> AoE Template
+          <Flame size={13} /> AoE
         </button>
       </div>
 
@@ -1229,7 +1220,7 @@ export function CombatActionPanel({
           <div className="movement-pill-text">
             <Footprints size={13} />
             <span>
-              <strong>Last move:</strong> {pendingMovement.shortLabel}
+              <strong>Moved:</strong> {pendingMovement.shortLabel}
             </span>
           </div>
           <div className="btn-row">
@@ -1251,242 +1242,6 @@ export function CombatActionPanel({
             </button>
           </div>
         </div>
-      )}
-
-      {/* Compact Active Character Condition Chips */}
-      {activeCharacter && (
-        <ConditionChips
-          character={activeCharacter}
-          onUpdateCharacter={onUpdateCharacter}
-          compact
-        />
-      )}
-
-      {/* Compact Shield Status Strip + Inline Shield Block Math */}
-      {activeCharacter?.shield && (
-        <div
-          className={`shield-strip ${
-            isShieldBroken(activeCharacter.shield) ? "shield-strip-broken" : ""
-          }`}
-        >
-          <div className="shield-strip-row">
-            <div className="shield-strip-meta">
-              <Shield size={12} />
-              <strong>
-                {activeCharacter.shield.name}: {activeCharacter.shield.currentHp}/
-                {activeCharacter.shield.maxHp}
-              </strong>
-              <span className="row-sub">
-                · H {activeCharacter.shield.hardness} · BT{" "}
-                {activeCharacter.shield.brokenThreshold}
-              </span>
-              {isShieldBroken(activeCharacter.shield) && (
-                <span className="pill pill-danger">BROKEN</span>
-              )}
-            </div>
-            <button
-              type="button"
-              className={`btn btn-xs ${
-                shieldBlockOpen ? "btn-primary" : "btn-secondary"
-              }`}
-              onClick={() => setShieldBlockOpen((v) => !v)}
-              title="Open Shield Block reaction damage calculator"
-            >
-              ↺ Shield Block
-            </button>
-          </div>
-
-          {shieldBlockOpen && (() => {
-            const shield = activeCharacter.shield!;
-            const parsedIncoming = Number(incomingBlockDamage);
-            const hasValidDmg =
-              incomingBlockDamage.trim() !== "" &&
-              !Number.isNaN(parsedIncoming) &&
-              parsedIncoming > 0;
-            const preview = hasValidDmg
-              ? computeShieldBlock(parsedIncoming, shield.hardness)
-              : null;
-
-            return (
-              <div className="shield-block-box">
-                <div className="shield-block-row">
-                  <input
-                    className="input input-xs"
-                    type="number"
-                    min={1}
-                    placeholder="Incoming damage"
-                    value={incomingBlockDamage}
-                    onChange={(e) => setIncomingBlockDamage(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && hasValidDmg) {
-                        handleApplyShieldBlock();
-                      }
-                    }}
-                    autoFocus
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-primary btn-xs"
-                    disabled={!hasValidDmg}
-                    onClick={handleApplyShieldBlock}
-                  >
-                    Apply Block
-                  </button>
-                </div>
-                {preview && (
-                  <div className="row-sub">
-                    Prevented {preview.prevented} ·{" "}
-                    <strong>
-                      Char takes {preview.overflow} dmg · Shield takes {preview.overflow}{" "}
-                      dmg
-                    </strong>
-                    {shield.currentHp - preview.overflow <= shield.brokenThreshold &&
-                      " (Breaks shield!)"}
-                  </div>
-                )}
-              </div>
-            );
-          })()}
-        </div>
-      )}
-
-      {/* Monster Defenses & Clickable Special Abilities Strip (when GM pilots an NPC) */}
-      {monsterContext && (
-        <section className="card monster-context-card">
-          <div className="card-header">
-            <span className="row-title">
-              {monsterContext.combatant.name} · Lv {monsterContext.template.level}
-            </span>
-            <span className="pill">
-              AC {monsterContext.combatant.ac} · Fort +{monsterContext.template.fortitude} ·
-              Ref +{monsterContext.template.reflex} · Will +{monsterContext.template.will}
-            </span>
-          </div>
-          <div className="row-sub">
-            Speed {monsterContext.template.speed}
-            {monsterContext.template.immunities?.length
-              ? ` · Imm: ${monsterContext.template.immunities.join(", ")}`
-              : ""}
-            {monsterContext.template.resistances?.length
-              ? ` · Res: ${monsterContext.template.resistances.join(", ")}`
-              : ""}
-            {monsterContext.template.weaknesses?.length
-              ? ` · Weak: ${monsterContext.template.weaknesses.join(", ")}`
-              : ""}
-          </div>
-          {monsterContext.template.spells &&
-            monsterContext.template.spells.length > 0 && (
-              <div className="tactical-bar" style={{ marginTop: 4 }}>
-                {monsterContext.template.spells.map((sp) => {
-                  const key = `spell:${sp.name}`;
-                  const used =
-                    monsterContext.combatant.expendedAbilityUses?.[key] ?? 0;
-                  const maxUses = sp.usesPerDay;
-                  const remaining =
-                    maxUses !== undefined ? Math.max(0, maxUses - used) : undefined;
-                  const exhausted = remaining !== undefined && remaining <= 0;
-                  return (
-                    <button
-                      key={key}
-                      type="button"
-                      className="tactical-chip"
-                      disabled={exhausted}
-                      title={sp.notes ?? `Rank ${sp.rank} spell`}
-                      onClick={() => {
-                        monsterContext.onSpendAbilityUse?.(key);
-                        setAoeSpellName(sp.name);
-                        setAoeRank(sp.rank);
-                        if (monsterContext.template.spellDc) {
-                          setAoeSaveDc(String(monsterContext.template.spellDc));
-                        }
-                        const meta = lookupSpellMetadata(sp.name);
-                        if (meta?.area) {
-                          setAoeShape(meta.area.shape);
-                          setAoeSizeFt(meta.area.sizeFt);
-                          setMode("aoe");
-                        } else {
-                          setCustomActionName(sp.name);
-                          setMode("spell_attack");
-                        }
-                        setLastLoggedBanner(
-                          `Loaded ${sp.name} (R${sp.rank}) for ${monsterContext.combatant.name}${
-                            remaining !== undefined
-                              ? ` · ${Math.max(0, remaining - 1)}/${maxUses} left`
-                              : ""
-                          }.`
-                        );
-                      }}
-                    >
-                      ✦ {sp.name} (R{sp.rank}
-                      {remaining !== undefined ? ` · ${remaining}/${maxUses}` : ""})
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          {monsterContext.template.abilities &&
-            monsterContext.template.abilities.length > 0 && (
-              <div className="tactical-bar" style={{ marginTop: 4 }}>
-                {monsterContext.template.abilities.map((ab) => {
-                  const used =
-                    monsterContext.combatant.expendedAbilityUses?.[ab.name] ?? 0;
-                  const actIcon =
-                    ab.actions === "R"
-                      ? "↺"
-                      : ab.actions === "F"
-                      ? "◇"
-                      : ab.actions === "Passive"
-                      ? "●"
-                      : `${ab.actions ?? "1"}◆`;
-                  return (
-                    <button
-                      key={ab.name}
-                      type="button"
-                      className="tactical-chip"
-                      title={ab.description}
-                      onClick={() => {
-                        const isReact = ab.actions === "R";
-                        const cost =
-                          ab.actions === "Passive" || ab.actions === "F" || isReact
-                            ? 0
-                            : Number(ab.actions) || 1;
-                        onUpdateTurnEconomy((prev) => ({
-                          ...prev,
-                          actionsUsed: isReact
-                            ? prev.actionsUsed
-                            : spendActionPips(prev.actionsUsed, cost),
-                          reactionUsed: isReact ? true : prev.reactionUsed,
-                        }));
-                        monsterContext.onSpendAbilityUse?.(ab.name);
-                        const ev: CombatEvent = {
-                          id: crypto.randomUUID(),
-                          timestamp: Date.now(),
-                          kind: "tactical_action",
-                          actorCharacterKey: `npc:${monsterContext.combatant.id}`,
-                          actorName: monsterContext.combatant.name,
-                          actionName: ab.name,
-                          targetName: selectedTarget?.name,
-                          targetTokenId: selectedTarget?.id,
-                          notes: ab.description || undefined,
-                          isReaction: isReact || undefined,
-                          triggeredByEventId: isReact ? latestEventId : undefined,
-                          actorConditions: getEffectiveConditions(activeCharacter),
-                          isHighlight: isReact,
-                        };
-                        onLogCombatEvent(ev);
-                        setLastLoggedBanner(
-                          `${monsterContext.combatant.name} used ${ab.name} (${actIcon}).`
-                        );
-                      }}
-                    >
-                      {ab.name} ({actIcon}
-                      {used > 0 ? ` · ${used}×` : ""})
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-        </section>
       )}
 
       {lastLoggedBanner && (
@@ -1518,17 +1273,40 @@ export function CombatActionPanel({
         <section className="card">
           <div className="card-header">
             <h2 className="card-title">
-              <Target size={15} /> Physical-Dice Action
+              <Target size={15} />{" "}
+              {selectedTactical
+                ? selectedTactical.label
+                : selectedFeatAction
+                ? selectedFeatAction.name
+                : isReaction
+                ? `Reaction · ${reactionPreset}`
+                : mode === "weapon"
+                ? "Strike"
+                : "Spell / Focus"}
             </h2>
-            <button
-              type="button"
-              className={`reaction-toggle ${isReaction ? "reaction-toggle-active" : ""}`}
-              aria-pressed={isReaction}
-              onClick={() => setIsReaction((v) => !v)}
-              title="Mark as off-turn Reaction (links to latest logged event)"
-            >
-              <Zap size={12} /> Reaction
-            </button>
+            <div className="btn-row">
+              {(selectedTactical || selectedFeatAction) && (
+                <button
+                  type="button"
+                  className="link-toggle-btn"
+                  onClick={() => {
+                    setSelectedTacticalId(null);
+                    setSelectedFeatKey(null);
+                  }}
+                >
+                  Clear
+                </button>
+              )}
+              <button
+                type="button"
+                className={`reaction-toggle ${isReaction ? "reaction-toggle-active" : ""}`}
+                aria-pressed={isReaction}
+                onClick={() => setIsReaction((v) => !v)}
+                title="Mark as off-turn Reaction (links to latest logged event)"
+              >
+                <Zap size={12} /> Reaction
+              </button>
+            </div>
           </div>
 
           {/* Reaction Quick Presets */}
@@ -1549,128 +1327,68 @@ export function CombatActionPanel({
             </div>
           )}
 
-          {/* Auto-Detected Character Feat Attacks (from Pathbuilder + Supabase AoN DB) */}
-          {mode === "weapon" && characterFeatActions.length > 0 && (
-            <div className="stack-xs">
+          {/* Selected Feat / Tactical Summary Hint */}
+          {selectedFeatAction && (
+            <div className="spell-spec-box">
               <div className="card-header">
-                <span className="field-label">Character Feat Attacks (Auto-Detected)</span>
-                {selectedFeatAction && (
-                  <button
-                    type="button"
+                <span className="row-title">
+                  {selectedFeatAction.name}
+                  {selectedFeatAction.skipMapOnMiss
+                    ? " · Miss keeps MAP"
+                    : selectedFeatAction.ignoresMap
+                    ? " · No MAP"
+                    : selectedFeatAction.mapIncrement > 1
+                    ? ` · +${selectedFeatAction.mapIncrement} MAP`
+                    : ""}
+                </span>
+                {selectedFeatAction.aonUrl && (
+                  <a
                     className="aon-link"
-                    style={{ background: "none", border: "none", cursor: "pointer", padding: 0 }}
-                    onClick={() => setSelectedFeatKey(null)}
+                    href={selectedFeatAction.aonUrl}
+                    target="_blank"
+                    rel="noreferrer"
                   >
-                    Clear ({selectedFeatAction.name})
-                  </button>
+                    AoN <ExternalLink size={10} />
+                  </a>
                 )}
               </div>
-              <div className="tactical-bar">
-                {characterFeatActions.map((feat) => {
-                  const isSelected = selectedFeatKey === feat.actionKey;
-                  const costBadge =
-                    feat.actions === "reaction" ? "↺" : `${feat.actions}◆`;
-                  return (
-                    <button
-                      key={feat.actionKey}
-                      type="button"
-                      className={`tactical-chip ${isSelected ? "tactical-chip-active" : ""}`}
-                      aria-pressed={isSelected}
-                      title={feat.description}
-                      onClick={() => {
-                        setSelectedTacticalId(null);
-                        setSelectedFeatKey((prev) =>
-                          prev === feat.actionKey ? null : feat.actionKey
-                        );
-                        if (feat.actions === "reaction") {
-                          setIsReaction(true);
-                        }
-                      }}
-                    >
-                      {feat.name} ({costBadge})
-                    </button>
-                  );
-                })}
-              </div>
-              {selectedFeatAction && (
-                <div className="spell-spec-box">
-                  <div className="card-header">
-                    <span className="row-title">
-                      {selectedFeatAction.name}
-                      {selectedFeatAction.skipMapOnMiss
-                        ? " · Miss keeps MAP"
-                        : selectedFeatAction.ignoresMap
-                        ? " · No MAP"
-                        : selectedFeatAction.mapIncrement > 1
-                        ? ` · +${selectedFeatAction.mapIncrement} MAP`
-                        : ""}
-                    </span>
-                    {selectedFeatAction.aonUrl && (
-                      <a
-                        className="aon-link"
-                        href={selectedFeatAction.aonUrl}
-                        target="_blank"
-                        rel="noreferrer"
-                      >
-                        AoN <ExternalLink size={10} />
-                      </a>
-                    )}
-                  </div>
-                  {selectedFeatAction.description && (
-                    <div className="row-sub">{selectedFeatAction.description}</div>
-                  )}
-                </div>
+              {selectedFeatAction.description && (
+                <div className="row-sub">{selectedFeatAction.description}</div>
               )}
             </div>
           )}
 
-          {/* Iconic PF2e Tactical & Skill Actions Bar */}
-          <div className="stack-xs">
-            <div className="card-header">
-              <span className="field-label">Tactical &amp; Skill Actions</span>
-              {selectedTactical && (
-                <button
-                  type="button"
-                  className="aon-link"
-                  style={{ background: "none", border: "none", cursor: "pointer", padding: 0 }}
-                  onClick={() => setSelectedTacticalId(null)}
-                >
-                  Clear ({selectedTactical.label})
-                </button>
-              )}
+          {selectedTactical && (
+            <div className="row-sub">
+              <strong>{selectedTactical.label}:</strong> {selectedTactical.skillHint} —
+              tap a result below to auto-apply conditions.
             </div>
-            <div className="tactical-bar">
-              {TACTICAL_ACTIONS.map((act) => {
-                const isSelected = selectedTacticalId === act.id;
-                return (
-                  <button
-                    key={act.id}
-                    type="button"
-                    className={`tactical-chip ${isSelected ? "tactical-chip-active" : ""}`}
-                    aria-pressed={isSelected}
-                    title={act.skillHint}
-                    onClick={() =>
-                      setSelectedTacticalId((prev) => (prev === act.id ? null : act.id))
-                    }
-                  >
-                    {act.label}
-                  </button>
-                );
-              })}
-            </div>
-            {selectedTactical && (
-              <div className="row-sub">
-                <strong>{selectedTactical.label}:</strong> {selectedTactical.skillHint} —
-                tap a degree below to auto-apply conditions.
-              </div>
-            )}
-          </div>
+          )}
 
           {/* Target Selection (auto-filled by OBR Context Menu) */}
           <div className="stack-xs">
-            <label className="field-label" htmlFor="target-select">
-              Target Token (right-click token in OBR → Log Attack / Spell)
-            </label>
+            <div className="card-header">
+              <label className="field-label" htmlFor="target-select">
+                Target
+              </label>
+              {selectedTarget && onSetTargetConcealment && (
+                <button
+                  type="button"
+                  className={`link-toggle-btn ${
+                    showTargetVis || selectedTargetConcealment ? "link-toggle-btn-active" : ""
+                  }`}
+                  onClick={() => setShowTargetVis((v) => !v)}
+                  title="Mark target as Concealed (DC 5) or Hidden (DC 11)"
+                >
+                  <EyeOff size={11} />{" "}
+                  {selectedTargetConcealment === "hidden"
+                    ? "Hidden (DC 11)"
+                    : selectedTargetConcealment === "concealed"
+                    ? "Concealed (DC 5)"
+                    : "Visibility"}
+                </button>
+              )}
+            </div>
             <select
               id="target-select"
               className="select"
@@ -1680,7 +1398,7 @@ export function CombatActionPanel({
                 onSelectTarget(found);
               }}
             >
-              <option value="">— Select target token —</option>
+              <option value="">— Pick target (or right-click token on map) —</option>
               {sceneTokens.map((token) => (
                 <option key={token.id} value={token.id}>
                   {token.name}
@@ -1691,16 +1409,16 @@ export function CombatActionPanel({
               ))}
             </select>
 
-            {selectedTarget && onSetTargetConcealment && (
+            {selectedTarget && onSetTargetConcealment && (showTargetVis || selectedTargetConcealment) && (
               <div className="conceal-row">
-                <span className="row-sub">
-                  <EyeOff size={11} /> Target visibility:
-                </span>
                 <div className="btn-row">
                   <button
                     type="button"
                     className={`cond-chip ${!selectedTargetConcealment ? "cond-chip-active" : ""}`}
-                    onClick={() => onSetTargetConcealment(selectedTarget.id, null)}
+                    onClick={() => {
+                      onSetTargetConcealment(selectedTarget.id, null);
+                      setShowTargetVis(false);
+                    }}
                   >
                     Observed
                   </button>
@@ -1938,21 +1656,45 @@ export function CombatActionPanel({
                 </>
               ))}
 
-            <div className="two-col">
+            <div className={mode === "spell_attack" && !selectedTactical ? "two-col" : "stack-xs"}>
               <div className="stack-xs">
-                <label className="field-label" htmlFor="dmg-input">
-                  Damage / Healing (optional)
-                </label>
+                <div className="card-header">
+                  <label className="field-label" htmlFor="dmg-input">
+                    Damage / Healing (optional)
+                  </label>
+                  <div className="btn-row">
+                    <button
+                      type="button"
+                      className={`link-toggle-btn ${showDmgMath ? "link-toggle-btn-active" : ""}`}
+                      onClick={() => setShowDmgMath((v) => !v)}
+                      title="Quick half / double / resistance math"
+                    >
+                      ½ · 2×
+                    </button>
+                    <button
+                      type="button"
+                      className={`link-toggle-btn ${
+                        showNotes || notes.trim() ? "link-toggle-btn-active" : ""
+                      }`}
+                      onClick={() => setShowNotes((v) => !v)}
+                      title="Add optional tactical note"
+                    >
+                      + Note
+                    </button>
+                  </div>
+                </div>
                 <input
                   id="dmg-input"
                   className="input"
                   type="number"
                   min={0}
-                  placeholder="e.g. 14"
+                  placeholder="Rolled damage"
                   value={damageInput}
                   onChange={(e) => setDamageInput(e.target.value)}
                 />
-                <HpMathBar value={damageInput} onChange={setDamageInput} compact />
+                {showDmgMath && (
+                  <HpMathBar value={damageInput} onChange={setDamageInput} compact />
+                )}
               </div>
               {mode === "spell_attack" && !selectedTactical && (
                 <div>
@@ -1975,17 +1717,16 @@ export function CombatActionPanel({
               )}
             </div>
 
-            <label className="field-label" htmlFor="action-notes">
-              Tactical Note (optional)
-            </label>
-            <input
-              id="action-notes"
-              className="input"
-              type="text"
-              placeholder="e.g. Flanking, Off-Guard, Stunning Blows"
-              value={notes}
-              onChange={(e) => setNotes(e.target.value)}
-            />
+            {(showNotes || notes.trim().length > 0) && (
+              <input
+                id="action-notes"
+                className="input input-xs"
+                type="text"
+                placeholder="Note (e.g. Flanking, Stunning Blows)"
+                value={notes}
+                onChange={(e) => setNotes(e.target.value)}
+              />
+            )}
           </div>
 
           {/* Automatic PF2e Flanking Hint Badge */}
@@ -2021,7 +1762,7 @@ export function CombatActionPanel({
             </div>
           )}
 
-          {/* 4-Degree Physical Dice Outcome Buttons */}
+          {/* 4-Degree Physical Dice Outcome Buttons (Prominent Above the Fold) */}
           <div className="degree-grid">
             {DEGREES.map((deg) => (
               <button
@@ -2034,6 +1775,88 @@ export function CombatActionPanel({
               </button>
             ))}
           </div>
+
+          {/* Secondary Tactical & Feat Actions (Collapsible Disclosure) */}
+          <details
+            className="disclosure disclosure-subtle"
+            open={Boolean(selectedTactical || selectedFeatAction) || undefined}
+          >
+            <summary>
+              <span className="disclosure-summary-main">
+                Tactical Actions
+                {mode === "weapon" && characterFeatActions.length > 0
+                  ? " & Character Feats"
+                  : ""}
+              </span>
+              <span className="row-sub">
+                {selectedTactical
+                  ? selectedTactical.label
+                  : selectedFeatAction
+                  ? selectedFeatAction.name
+                  : "Trip, Grapple, Demoralize…"}
+              </span>
+            </summary>
+            <div className="disclosure-body">
+              {mode === "weapon" && characterFeatActions.length > 0 && (
+                <div className="stack-xs">
+                  <span className="field-label">Character Feat Attacks</span>
+                  <div className="tactical-bar">
+                    {characterFeatActions.map((feat) => {
+                      const isSelected = selectedFeatKey === feat.actionKey;
+                      const costBadge =
+                        feat.actions === "reaction" ? "↺" : `${feat.actions}◆`;
+                      return (
+                        <button
+                          key={feat.actionKey}
+                          type="button"
+                          className={`tactical-chip ${isSelected ? "tactical-chip-active" : ""}`}
+                          aria-pressed={isSelected}
+                          title={feat.description}
+                          onClick={() => {
+                            setSelectedTacticalId(null);
+                            setSelectedFeatKey((prev) =>
+                              prev === feat.actionKey ? null : feat.actionKey
+                            );
+                            if (feat.actions === "reaction") {
+                              setIsReaction(true);
+                            }
+                          }}
+                        >
+                          {feat.name} ({costBadge})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="stack-xs">
+                <span className="field-label">PF2e Skill &amp; Tactical Actions</span>
+                <div className="tactical-bar">
+                  {TACTICAL_ACTIONS.map((act) => {
+                    const isSelected = selectedTacticalId === act.id;
+                    return (
+                      <button
+                        key={act.id}
+                        type="button"
+                        className={`tactical-chip ${isSelected ? "tactical-chip-active" : ""}`}
+                        aria-pressed={isSelected}
+                        title={act.skillHint}
+                        onClick={() => {
+                          setSelectedFeatKey(null);
+                          setSelectedTacticalId((prev) =>
+                            prev === act.id ? null : act.id
+                          );
+                        }}
+                      >
+                        {act.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          </details>
         </section>
       ) : (
         /* AoE Template Configurator & Live-Synced Tool Trigger */
@@ -2336,6 +2159,244 @@ export function CombatActionPanel({
         </section>
       )}
 
+      {/* Compact Active Conditions Bar (shows active conditions + 1-click "+ Conditions") */}
+      {activeCharacter && (
+        <ConditionChips
+          character={activeCharacter}
+          onUpdateCharacter={onUpdateCharacter}
+          compact
+        />
+      )}
+
+      {/* Compact Shield Status Strip + Inline Shield Block Math */}
+      {activeCharacter?.shield && (
+        <div
+          className={`shield-strip ${
+            isShieldBroken(activeCharacter.shield) ? "shield-strip-broken" : ""
+          }`}
+        >
+          <div className="shield-strip-row">
+            <div className="shield-strip-meta">
+              <Shield size={12} />
+              <strong>
+                {activeCharacter.shield.name}: {activeCharacter.shield.currentHp}/
+                {activeCharacter.shield.maxHp}
+              </strong>
+              <span className="row-sub">
+                · H {activeCharacter.shield.hardness} · BT{" "}
+                {activeCharacter.shield.brokenThreshold}
+              </span>
+              {isShieldBroken(activeCharacter.shield) && (
+                <span className="pill pill-danger">BROKEN</span>
+              )}
+            </div>
+            <button
+              type="button"
+              className={`btn btn-xs ${
+                shieldBlockOpen ? "btn-primary" : "btn-secondary"
+              }`}
+              onClick={() => setShieldBlockOpen((v) => !v)}
+              title="Open Shield Block reaction damage calculator"
+            >
+              ↺ Shield Block
+            </button>
+          </div>
+
+          {shieldBlockOpen && (() => {
+            const shield = activeCharacter.shield!;
+            const parsedIncoming = Number(incomingBlockDamage);
+            const hasValidDmg =
+              incomingBlockDamage.trim() !== "" &&
+              !Number.isNaN(parsedIncoming) &&
+              parsedIncoming > 0;
+            const preview = hasValidDmg
+              ? computeShieldBlock(parsedIncoming, shield.hardness)
+              : null;
+
+            return (
+              <div className="shield-block-box">
+                <div className="shield-block-row">
+                  <input
+                    className="input input-xs"
+                    type="number"
+                    min={1}
+                    placeholder="Incoming damage"
+                    value={incomingBlockDamage}
+                    onChange={(e) => setIncomingBlockDamage(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter" && hasValidDmg) {
+                        handleApplyShieldBlock();
+                      }
+                    }}
+                    autoFocus
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    disabled={!hasValidDmg}
+                    onClick={handleApplyShieldBlock}
+                  >
+                    Apply Block
+                  </button>
+                </div>
+                {preview && (
+                  <div className="row-sub">
+                    Prevented {preview.prevented} ·{" "}
+                    <strong>
+                      Char takes {preview.overflow} dmg · Shield takes {preview.overflow}{" "}
+                      dmg
+                    </strong>
+                    {shield.currentHp - preview.overflow <= shield.brokenThreshold &&
+                      " (Breaks shield!)"}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
+        </div>
+      )}
+
+      {/* Monster Defenses & Clickable Special Abilities (Collapsible when GM pilots an NPC) */}
+      {monsterContext && (
+        <details className="disclosure monster-context-card" open>
+          <summary>
+            <span className="disclosure-summary-main">
+              {monsterContext.combatant.name} · Lv {monsterContext.template.level}
+            </span>
+            <span className="pill">
+              AC {monsterContext.combatant.ac} · F+{monsterContext.template.fortitude} R+
+              {monsterContext.template.reflex} W+{monsterContext.template.will}
+            </span>
+          </summary>
+          <div className="disclosure-body">
+            <div className="row-sub">
+              Speed {monsterContext.template.speed}
+              {monsterContext.template.immunities?.length
+                ? ` · Imm: ${monsterContext.template.immunities.join(", ")}`
+                : ""}
+              {monsterContext.template.resistances?.length
+                ? ` · Res: ${monsterContext.template.resistances.join(", ")}`
+                : ""}
+              {monsterContext.template.weaknesses?.length
+                ? ` · Weak: ${monsterContext.template.weaknesses.join(", ")}`
+                : ""}
+            </div>
+            {monsterContext.template.spells &&
+              monsterContext.template.spells.length > 0 && (
+                <div className="tactical-bar">
+                  {monsterContext.template.spells.map((sp) => {
+                    const key = `spell:${sp.name}`;
+                    const used =
+                      monsterContext.combatant.expendedAbilityUses?.[key] ?? 0;
+                    const maxUses = sp.usesPerDay;
+                    const remaining =
+                      maxUses !== undefined ? Math.max(0, maxUses - used) : undefined;
+                    const exhausted = remaining !== undefined && remaining <= 0;
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        className="tactical-chip"
+                        disabled={exhausted}
+                        title={sp.notes ?? `Rank ${sp.rank} spell`}
+                        onClick={() => {
+                          monsterContext.onSpendAbilityUse?.(key);
+                          setAoeSpellName(sp.name);
+                          setAoeRank(sp.rank);
+                          if (monsterContext.template.spellDc) {
+                            setAoeSaveDc(String(monsterContext.template.spellDc));
+                          }
+                          const meta = lookupSpellMetadata(sp.name);
+                          if (meta?.area) {
+                            setAoeShape(meta.area.shape);
+                            setAoeSizeFt(meta.area.sizeFt);
+                            setMode("aoe");
+                          } else {
+                            setCustomActionName(sp.name);
+                            setMode("spell_attack");
+                          }
+                          setLastLoggedBanner(
+                            `Loaded ${sp.name} (R${sp.rank}) for ${monsterContext.combatant.name}${
+                              remaining !== undefined
+                                ? ` · ${Math.max(0, remaining - 1)}/${maxUses} left`
+                                : ""
+                            }.`
+                          );
+                        }}
+                      >
+                        ✦ {sp.name} (R{sp.rank}
+                        {remaining !== undefined ? ` · ${remaining}/${maxUses}` : ""})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            {monsterContext.template.abilities &&
+              monsterContext.template.abilities.length > 0 && (
+                <div className="tactical-bar">
+                  {monsterContext.template.abilities.map((ab) => {
+                    const used =
+                      monsterContext.combatant.expendedAbilityUses?.[ab.name] ?? 0;
+                    const actIcon =
+                      ab.actions === "R"
+                        ? "↺"
+                        : ab.actions === "F"
+                        ? "◇"
+                        : ab.actions === "Passive"
+                        ? "●"
+                        : `${ab.actions ?? "1"}◆`;
+                    return (
+                      <button
+                        key={ab.name}
+                        type="button"
+                        className="tactical-chip"
+                        title={ab.description}
+                        onClick={() => {
+                          const isReact = ab.actions === "R";
+                          const cost =
+                            ab.actions === "Passive" || ab.actions === "F" || isReact
+                              ? 0
+                              : Number(ab.actions) || 1;
+                          onUpdateTurnEconomy((prev) => ({
+                            ...prev,
+                            actionsUsed: isReact
+                              ? prev.actionsUsed
+                              : spendActionPips(prev.actionsUsed, cost),
+                            reactionUsed: isReact ? true : prev.reactionUsed,
+                          }));
+                          monsterContext.onSpendAbilityUse?.(ab.name);
+                          const ev: CombatEvent = {
+                            id: crypto.randomUUID(),
+                            timestamp: Date.now(),
+                            kind: "tactical_action",
+                            actorCharacterKey: `npc:${monsterContext.combatant.id}`,
+                            actorName: monsterContext.combatant.name,
+                            actionName: ab.name,
+                            targetName: selectedTarget?.name,
+                            targetTokenId: selectedTarget?.id,
+                            notes: ab.description || undefined,
+                            isReaction: isReact || undefined,
+                            triggeredByEventId: isReact ? latestEventId : undefined,
+                            actorConditions: getEffectiveConditions(activeCharacter),
+                            isHighlight: isReact,
+                          };
+                          onLogCombatEvent(ev);
+                          setLastLoggedBanner(
+                            `${monsterContext.combatant.name} used ${ab.name} (${actIcon}).`
+                          );
+                        }}
+                      >
+                        {ab.name} ({actIcon}
+                        {used > 0 ? ` · ${used}×` : ""})
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+          </div>
+        </details>
+      )}
+
       {/* Always-accessible Active Persistent Damage Strip at bottom of Combat */}
       {activeCharacter && !persistentReminderDue && activePersistent.length > 0 && (
         <div className="reminder-banner reminder-banner-persistent">
@@ -2376,6 +2437,18 @@ export function CombatActionPanel({
             </div>
           ))}
         </div>
+      )}
+
+      {/* Named Fight Session Selector (GM — tucked cleanly at bottom of Combat) */}
+      {isGm && fightSessions.length > 0 && (
+        <FightSessionBar
+          sessions={fightSessions}
+          selectedSessionId={activeSessionId}
+          activeSessionId={activeSessionId}
+          label="Fight log"
+          onSelectSession={onSelectActiveSession}
+          onCreateSession={onCreateFightSession}
+        />
       )}
     </div>
   );

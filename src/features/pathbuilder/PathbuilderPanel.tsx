@@ -943,21 +943,25 @@ export function PathbuilderPanel({
         </section>
       )}
 
-      {/* VisualProfile Sidecar (player can also customize their own appearance/VFX) */}
-      <section className="card">
-        <div className="card-header">
-          <h3 className="card-title">
-            <Sparkles size={14} /> Visual Profile
-          </h3>
-          <span className="badge">Persists on Refresh</span>
-        </div>
-        <div className="stack-xs">
+      {/* VisualProfile Sidecar (Collapsible — configured once per character) */}
+      <details className="disclosure">
+        <summary>
+          <span className="disclosure-summary-main">
+            <Sparkles size={13} /> Visual Profile (Flow Storyboard)
+          </span>
+          <span className="badge">
+            {visualProfile?.appearance || visualProfile?.spellVfxStyle
+              ? "Configured"
+              : "Optional"}
+          </span>
+        </summary>
+        <div className="disclosure-body">
           <label className="field-label" htmlFor="vp-appearance">
             Appearance
           </label>
           <input
             id="vp-appearance"
-            className="input"
+            className="input input-xs"
             type="text"
             placeholder="e.g. Silver-haired human mage in weathered navy robes"
             value={visualProfile?.appearance ?? ""}
@@ -968,7 +972,7 @@ export function PathbuilderPanel({
           </label>
           <input
             id="vp-gear"
-            className="input"
+            className="input input-xs"
             type="text"
             placeholder="e.g. Charred oak Staff of Fire with glowing ember crystal"
             value={visualProfile?.gear ?? ""}
@@ -979,14 +983,14 @@ export function PathbuilderPanel({
           </label>
           <input
             id="vp-vfx"
-            className="input"
+            className="input input-xs"
             type="text"
             placeholder="e.g. Geometric golden runes erupting into roaring crimson flames"
             value={visualProfile?.spellVfxStyle ?? ""}
             onChange={(e) => updateProfileField("spellVfxStyle", e.target.value)}
           />
         </div>
-      </section>
+      </details>
     </div>
   );
 }
