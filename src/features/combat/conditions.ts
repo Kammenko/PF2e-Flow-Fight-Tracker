@@ -285,7 +285,10 @@ export function ensureSheetCondition(
  * - Decrements Frightened value by 1 (removes at 0).
  * - Decrements any roundsRemaining duration by 1 (removes at 0).
  */
-export function tickConditionsOnEndTurn(sheet: CharacterSheet): {
+export function tickConditionsOnEndTurn(
+  sheet: CharacterSheet,
+  opts?: { skipFrightenedTick?: boolean }
+): {
   sheet: CharacterSheet;
   expired: string[];
   decremented: string[];
@@ -299,7 +302,10 @@ export function tickConditionsOnEndTurn(sheet: CharacterSheet): {
     let working: ConditionEntry = { ...cond };
     let removed = false;
 
-    if (working.name.toLowerCase() === "frightened") {
+    if (
+      !opts?.skipFrightenedTick &&
+      working.name.toLowerCase() === "frightened"
+    ) {
       const nextVal = (working.value ?? 1) - 1;
       if (nextVal <= 0) {
         expired.push(working.name);

@@ -142,6 +142,8 @@ interface CombatActionPanelProps {
     damage?: number;
     conditions?: string[];
   }) => void;
+  serverTicksFrightened?: boolean;
+  onConnectorEndTurn?: () => Promise<void> | void;
 }
 
 function tokenToFootprint(token: TokenRef): TokenFootprint {
@@ -200,6 +202,8 @@ export function CombatActionPanel({
   monsterContext = null,
   onRemoteArmAoe,
   onApplyOutcomeToBattle,
+  serverTicksFrightened = false,
+  onConnectorEndTurn,
 }: CombatActionPanelProps) {
   const [mode, setMode] = useState<ActionMode>("weapon");
 
@@ -887,7 +891,9 @@ export function CombatActionPanel({
     onUpdateTurnEconomy(() => createFreshTurnEconomy());
     if (!activeCharacter) return;
 
-    const ticked = tickConditionsOnEndTurn(activeCharacter);
+    const ticked = tickConditionsOnEndTurn(activeCharacter, {
+      skipFrightenedTick: serverTicksFrightened,
+    });
     const nextSheet = clearStartOfTurnConditions(ticked.sheet);
     const changed =
       ticked.expired.length > 0 ||
@@ -897,6 +903,8 @@ export function CombatActionPanel({
     if (changed) {
       onUpdateCharacter(nextSheet);
     }
+
+    void onConnectorEndTurn?.();
 
     if ((nextSheet.persistentDamage ?? []).length > 0) {
       setPersistentReminderDue(true);

@@ -11,6 +11,7 @@ import type {
   SaveResolvedPayload,
   SheetSyncRequestPayload,
 } from "../../core/types";
+import type { ConnectorNudgePayload } from "../connector/types";
 
 type Listener<T> = (payload: T) => void;
 
@@ -26,6 +27,7 @@ const localListeners = {
   battleSync: new Set<Listener<PlayerBattleSnapshot>>(),
   battleSyncRequest: new Set<Listener<{ playerId: string }>>(),
   playerInitiativeSubmit: new Set<Listener<PlayerInitiativeSubmitPayload>>(),
+  connectorNudge: new Set<Listener<ConnectorNudgePayload>>(),
 };
 
 export async function broadcastSaveRequested(
@@ -165,6 +167,20 @@ export async function broadcastPlayerInitiativeSubmit(
     );
   } else {
     localListeners.playerInitiativeSubmit.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastConnectorNudge(
+  payload: ConnectorNudgePayload
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.CONNECTOR_NUDGE,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.connectorNudge.forEach((fn) => fn(payload));
   }
 }
 
@@ -374,6 +390,27 @@ export function subscribePlayerInitiativeSubmit(
 
   return () => {
     localListeners.playerInitiativeSubmit.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribeConnectorNudge(
+  handler: Listener<ConnectorNudgePayload>
+): () => void {
+  localListeners.connectorNudge.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.CONNECTOR_NUDGE,
+      (event) => {
+        handler(event.data as ConnectorNudgePayload);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.connectorNudge.delete(handler);
     unsubObr?.();
   };
 }

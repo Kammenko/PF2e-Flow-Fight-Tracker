@@ -21,6 +21,7 @@ export const BROADCAST_CHANNELS = {
   BATTLE_SYNC: `${EXTENSION_ID}/battle-sync`,
   BATTLE_SYNC_REQUEST: `${EXTENSION_ID}/battle-sync-request`,
   PLAYER_INITIATIVE_SUBMIT: `${EXTENSION_ID}/player-initiative-submit`,
+  CONNECTOR_NUDGE: `${EXTENSION_ID}/connector-nudge`,
 } as const;
 
 export const CONTEXT_MENU_ID = `${EXTENSION_ID}/log-action-on-target`;

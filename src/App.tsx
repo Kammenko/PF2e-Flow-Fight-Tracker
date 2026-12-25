@@ -10,6 +10,7 @@ import {
   Flame,
   HelpCircle,
   Compass,
+  Plug,
 } from "lucide-react";
 import { LOGO_URL } from "./core/constants";
 import { createDefaultFightSession, localStore } from "./core/storage";
@@ -143,6 +144,14 @@ import {
   type BridgeHostHandle,
   type ConsoleCommand,
 } from "./core/battleRealtimeBridge";
+import { useBattleConnector } from "./features/connector/useBattleConnector";
+import { ConnectorDrawer } from "./features/connector/ConnectorDrawer";
+import {
+  computeBattleDiffCommands,
+  connectorStateToGmActiveBattle,
+  connectorStateToPlayerSnapshot,
+  diffConditionCommands,
+} from "./features/connector/adapter";
 
 type ActiveTab = "explore" | "battle" | "combat" | "sheet" | "party" | "gm" | "flow";
 
@@ -172,6 +181,14 @@ export function App() {
   const [latestEventId, setLatestEventId] = useState<string | undefined>(undefined);
   const [feedbackOpen, setFeedbackOpen] = useState<boolean>(false);
   const [helpOpen, setHelpOpen] = useState<boolean>(false);
+  const [connectorOpen, setConnectorOpen] = useState<boolean>(false);
+  const connector = useBattleConnector({
+    playerId: obr.playerId,
+    isObrReady: obr.isReady,
+  });
+  const applyingFromConnectorRef = useRef<boolean>(false);
+  const connectorRef = useRef(connector);
+  connectorRef.current = connector;
   const [turnEconomyByChar, setTurnEconomyByChar] = useState<
     Record<string, TurnEconomyState>
   >({});
@@ -1102,6 +1119,9 @@ export function App() {
 
   const handleUpdateCharacter = useCallback(
     (sheet: CharacterSheet) => {
+      const prevSheet = latestRef.current.characters.find(
+        (c) => c.characterKey === sheet.characterKey
+      );
       setCharacters((prev) =>
         prev.map((c) => (c.characterKey === sheet.characterKey ? sheet : c))
       );
@@ -1119,6 +1139,45 @@ export function App() {
         heroPoints: sheet.heroPoints ?? 1,
         updatedAt: Date.now(),
       });
+
+      // Player -> Hub 2-way vitals/condition sync when connected via Battle Connector
+      const conn = connectorRef.current;
+      if (
+        !isGm &&
+        !applyingFromConnectorRef.current &&
+        conn.isConnected &&
+        conn.fightState &&
+        prevSheet
+      ) {
+        const lowerName = sheet.name.trim().toLowerCase();
+        const match = conn.fightState.combatants.find(
+          (c) =>
+            c.kind === "pc" &&
+            (c.isOwnedByMe ||
+              c.name.trim().toLowerCase() === lowerName ||
+              c.characterId === sheet.characterKey)
+        );
+        if (match) {
+          const hpDelta = Math.round(sheet.currentHp - prevSheet.currentHp);
+          if (hpDelta !== 0) {
+            void conn.sendCommand({
+              type: "APPLY_HP_DELTA",
+              fightId: conn.fightState.fightId,
+              combatantId: match.id,
+              delta: hpDelta,
+            });
+          }
+          const condCmds = diffConditionCommands(
+            conn.fightState.fightId,
+            match.id,
+            prevSheet.activeConditions,
+            normalizedConds
+          );
+          for (const cmd of condCmds) {
+            void conn.sendCommand(cmd);
+          }
+        }
+      }
       // Mirror PC vitals edits into activeBattle and re-broadcast BATTLE_SYNC for GM
       if (isGm) {
         setActiveBattle((prevBattle) => {
@@ -1262,6 +1321,29 @@ export function App() {
         }
       }
       void broadcastCombatEvent(finalEvent);
+
+      const conn = connectorRef.current;
+      if (
+        conn.isConnected &&
+        conn.me?.capabilities.supportsCombatLog &&
+        conn.selectedFightId
+      ) {
+        void conn.sendCommand({
+          type: "LOG_COMBAT_EVENT",
+          fightId: conn.selectedFightId,
+          event: {
+            actorName: finalEvent.actorName,
+            actionName: finalEvent.actionName,
+            targetName: finalEvent.targetName,
+            degree: finalEvent.degree,
+            damage: finalEvent.damage,
+            damageType: finalEvent.damageType,
+            conditions: finalEvent.conditions,
+            iwrNote: finalEvent.iwrSummary,
+            notes: finalEvent.notes,
+          },
+        });
+      }
     },
     [isGm, appendEventToActiveSession, turnEconomyByChar, resourcesMap]
   );
@@ -1645,11 +1727,13 @@ export function App() {
     const map = new Map<string, MonsterTemplate>();
     for (const m of getBestiaryTemplates()) map.set(m.id, m);
     for (const m of monsterTemplates) map.set(m.id, m);
+    for (const m of Object.values(connector.statblockTemplates)) map.set(m.id, m);
     return Array.from(map.values());
-  }, [monsterTemplates, spellDbVersion]);
+  }, [monsterTemplates, spellDbVersion, connector.statblockTemplates]);
 
   const persistAndSyncBattle = useCallback(
     (nextBattle: ActiveBattleState | null) => {
+      const prevBattle = latestRef.current.activeBattle;
       let syncedBattle = nextBattle;
 
       // Sync any PC combatant vitals mutations back to CharacterSheet + PC_VITALS_PATCH
@@ -1714,10 +1798,72 @@ export function App() {
       setActiveBattle(syncedBattle);
       void localStore.saveActiveBattle(syncedBattle);
       void broadcastBattleSync(buildPlayerBattleSnapshot(syncedBattle));
+
+      // Outbound 2-way sync (OBR -> Hub) when editing a connected fight
+      const conn = connectorRef.current;
+      if (
+        !applyingFromConnectorRef.current &&
+        isGm &&
+        conn.isConnected &&
+        syncedBattle &&
+        prevBattle &&
+        syncedBattle.id.startsWith("connector:")
+      ) {
+        const fightId = syncedBattle.id.replace(/^connector:/, "");
+        for (const c of syncedBattle.combatants) {
+          const cid = c.externalId ?? c.id;
+          const prevC = prevBattle.combatants.find(
+            (p) => (p.externalId ?? p.id) === cid
+          );
+          if (c.linkedTokenId && c.linkedTokenId !== prevC?.linkedTokenId) {
+            conn.rememberTokenLink(fightId, cid, c.linkedTokenId);
+          }
+        }
+        const diffCmds = computeBattleDiffCommands(prevBattle, syncedBattle, fightId);
+        for (const cmd of diffCmds) {
+          void conn.sendCommand(cmd);
+        }
+      }
     },
     [isGm, obr.playerId]
   );
   persistAndSyncBattleRef.current = persistAndSyncBattle;
+
+  // Inbound 2-way sync (Hub -> OBR) for GM when connected via Battle Connector
+  useEffect(() => {
+    if (!isGm || !connector.isConnected) return;
+    const remote = connector.fightState;
+    if (!remote || remote.phase === "free_roam") {
+      if (latestRef.current.activeBattle?.id.startsWith("connector:")) {
+        applyingFromConnectorRef.current = true;
+        persistAndSyncBattleRef.current(null);
+        applyingFromConnectorRef.current = false;
+        setActiveNpcCombatantId(null);
+        void clearBattleOverlays();
+      }
+      return;
+    }
+
+    const adapted = connectorStateToGmActiveBattle(remote, {
+      existingBattle: latestRef.current.activeBattle,
+      placements: connector.placements,
+      characters: latestRef.current.characters,
+      statblockTemplates: connector.statblockTemplates,
+      fightSessionId: latestRef.current.activeSessionId || "connector",
+    });
+
+    if (adapted) {
+      applyingFromConnectorRef.current = true;
+      persistAndSyncBattleRef.current(adapted);
+      applyingFromConnectorRef.current = false;
+    }
+  }, [
+    isGm,
+    connector.isConnected,
+    connector.fightState,
+    connector.placements,
+    connector.statblockTemplates,
+  ]);
 
   const handleSaveTemplate = useCallback((tpl: MonsterTemplate) => {
     setMonsterTemplates((prev) => {
@@ -1805,6 +1951,12 @@ export function App() {
   const handleBeginCombat = useCallback(() => {
     const cur = latestRef.current.activeBattle;
     if (!cur || cur.status !== "prep") return;
+    if (cur.id.startsWith("connector:") && connectorRef.current.isConnected) {
+      const fightId = cur.id.replace(/^connector:/, "");
+      void connectorRef.current.sendCommand({ type: "BEGIN_COMBAT", fightId });
+      setUndoToast(`Starting Round 1 on ${connectorRef.current.me?.serverName ?? "Hub"}...`);
+      return;
+    }
     const started = beginActiveCombat(cur);
     persistAndSyncBattle(started);
     const firstTurn = started.combatants[0];
@@ -1813,9 +1965,17 @@ export function App() {
   }, [persistAndSyncBattle]);
 
   const handleEndBattle = useCallback(() => {
-    if (!latestRef.current.activeBattle) return;
+    const cur = latestRef.current.activeBattle;
+    if (!cur) return;
+    if (cur.id.startsWith("connector:") && connectorRef.current.isConnected) {
+      const fightId = cur.id.replace(/^connector:/, "");
+      void connectorRef.current.sendCommand({ type: "END_BATTLE", fightId });
+      setActiveNpcCombatantId(null);
+      void clearBattleOverlays();
+      return;
+    }
     const ended: ActiveBattleState = {
-      ...latestRef.current.activeBattle,
+      ...cur,
       status: "ended",
       updatedAt: Date.now(),
     };
@@ -1828,6 +1988,18 @@ export function App() {
     (delta: 1 | -1) => {
       const cur = latestRef.current.activeBattle;
       if (!cur || cur.status !== "active") return;
+      if (cur.id.startsWith("connector:") && connectorRef.current.isConnected) {
+        const fightId = cur.id.replace(/^connector:/, "");
+        const currentCombatant = cur.combatants[cur.activeTurnIndex];
+        void connectorRef.current.sendCommand({
+          type: "ADVANCE_TURN",
+          fightId,
+          delta,
+          expectedCurrentId: currentCombatant?.externalId ?? currentCombatant?.id,
+          expectedRound: cur.round,
+        });
+        return;
+      }
       const res = advanceBattleTurn(cur, delta);
       persistAndSyncBattle(res.battle);
 
@@ -1864,6 +2036,11 @@ export function App() {
   const handleRollNpcInit = useCallback(() => {
     const cur = latestRef.current.activeBattle;
     if (!cur) return;
+    if (cur.id.startsWith("connector:") && connectorRef.current.isConnected) {
+      const fightId = cur.id.replace(/^connector:/, "");
+      void connectorRef.current.sendCommand({ type: "ROLL_INITIATIVE", fightId });
+      return;
+    }
     persistAndSyncBattle(rollNpcInitiatives(cur));
   }, [persistAndSyncBattle]);
 
@@ -2404,18 +2581,86 @@ export function App() {
         senderPlayerId: obr.playerId,
         submittedAt: Date.now(),
       });
+
+      const conn = connectorRef.current;
+      if (conn.isConnected && conn.fightState) {
+        const lowerName = characterName.trim().toLowerCase();
+        const target = conn.fightState.combatants.find(
+          (c) =>
+            c.kind === "pc" &&
+            (c.isOwnedByMe ||
+              c.name.trim().toLowerCase() === lowerName ||
+              c.characterId === characterKey)
+        );
+        if (target) {
+          void conn.sendCommand({
+            type: "SUBMIT_INITIATIVE",
+            fightId: conn.fightState.fightId,
+            combatantId: target.id,
+            value: initiative,
+          });
+        }
+      }
     },
     [obr.playerId]
   );
 
+  const handleConnectorPlayerEndTurn = useCallback(async () => {
+    const conn = connectorRef.current;
+    if (
+      isGm ||
+      !conn.isConnected ||
+      !conn.fightState ||
+      conn.fightState.phase !== "combat" ||
+      !conn.fightState.currentCombatantId
+    ) {
+      return;
+    }
+    const current = conn.fightState.combatants.find(
+      (c) => c.id === conn.fightState?.currentCombatantId
+    );
+    if (!current) return;
+    const isMine =
+      current.isOwnedByMe ||
+      (activeCharacter &&
+        current.name.trim().toLowerCase() ===
+          activeCharacter.name.trim().toLowerCase());
+    if (!isMine) return;
+
+    const res = await conn.sendCommand({
+      type: "END_TURN",
+      fightId: conn.fightState.fightId,
+      expectedCurrentId: conn.fightState.currentCombatantId,
+      expectedRound: conn.fightState.round,
+    });
+    if (!res.ok && res.code === "STALE_TURN") {
+      setUndoToast("Turn had already advanced — synced latest fight state.");
+    }
+  }, [isGm, activeCharacter]);
+
   const effectivePlayerSnapshot = useMemo<PlayerBattleSnapshot | null>(() => {
     if (isGm) return null;
+    if (connector.isConnected) {
+      return connectorStateToPlayerSnapshot(connector.fightState, {
+        placements: connector.placements,
+        characters: visiblePlayerSheets,
+      });
+    }
     if (playerBattleSnapshot) return playerBattleSnapshot;
     if (!obr.isObrAvailable && activeBattle) {
       return buildPlayerBattleSnapshot(activeBattle);
     }
     return null;
-  }, [isGm, playerBattleSnapshot, obr.isObrAvailable, activeBattle]);
+  }, [
+    isGm,
+    connector.isConnected,
+    connector.fightState,
+    connector.placements,
+    visiblePlayerSheets,
+    playerBattleSnapshot,
+    obr.isObrAvailable,
+    activeBattle,
+  ]);
 
   const currentPhase: BattlePhase = useMemo(() => {
     if (isGm) {
@@ -2510,6 +2755,21 @@ export function App() {
               Role: {obr.role}
             </button>
           )}
+          <button
+            type="button"
+            className={`btn btn-xs ${
+              connector.isConnected ? "btn-secondary" : "btn-ghost"
+            }`}
+            onClick={() => setConnectorOpen(true)}
+            title={
+              connector.isConnected
+                ? `Connected to ${connector.me?.serverName ?? "Battle Connector"} (${connector.config.transport.toUpperCase()})`
+                : "Connect to Party Hub or external Battle Tracker"
+            }
+          >
+            <Plug size={12} />{" "}
+            {connector.isConnected ? "Hub Live" : "Connect"}
+          </button>
           <button
             type="button"
             className="btn btn-ghost btn-xs"
@@ -2848,6 +3108,11 @@ export function App() {
                 ? handleApplyOutcomeToBattle
                 : undefined
             }
+            serverTicksFrightened={Boolean(
+              connector.isConnected &&
+                connector.me?.capabilities.serverTicksFrightened
+            )}
+            onConnectorEndTurn={handleConnectorPlayerEndTurn}
           />
         )}
 
@@ -2934,6 +3199,17 @@ export function App() {
           resources={activeResources}
           onApply={handleApplyTenMinRest}
           onClose={() => setRestModalOpen(false)}
+        />
+      )}
+
+      {connectorOpen && (
+        <ConnectorDrawer
+          connector={connector}
+          isGm={isGm}
+          activeBattle={activeBattle}
+          sceneTokens={isGm ? obr.gmSceneTokens : obr.sceneTokens}
+          monsterTemplates={allMonsterTemplates}
+          onClose={() => setConnectorOpen(false)}
         />
       )}
 

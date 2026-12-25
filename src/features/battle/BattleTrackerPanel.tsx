@@ -333,14 +333,22 @@ export function BattleTrackerPanel({
                       {isTurn && <span className="turn-arrow">▶ </span>}
                       <span>{c.name}</span>{" "}
                       <span className={`pill ${c.side === "pc" ? "pill-pc" : ""}`}>
-                        {c.side === "pc" ? "PC" : "NPC"}
+                        {c.combatantKind === "hazard"
+                          ? "Hazard"
+                          : c.side === "pc"
+                          ? "PC"
+                          : "NPC"}
                       </span>
-                      {c.statusLabel && c.statusLabel !== "Healthy" && (
+                      {c.statusLabel &&
+                        c.statusLabel !== "Healthy" &&
+                        c.statusLabel !== "Unhurt" && (
                         <span
                           className={`pill ${
                             c.statusLabel === "Bloodied" ||
                             c.statusLabel === "Critical" ||
-                            c.statusLabel === "Defeated"
+                            c.statusLabel === "Near death" ||
+                            c.statusLabel === "Defeated" ||
+                            c.statusLabel === "Down"
                               ? "pill-danger"
                               : ""
                           }`}
@@ -367,12 +375,23 @@ export function BattleTrackerPanel({
                       </div>
                     )}
 
-                    {c.currentHp !== undefined && c.maxHp !== undefined && (
+                    {(c.currentHp !== undefined && c.maxHp !== undefined) ||
+                    c.ac !== undefined ? (
                       <div className="row-sub">
-                        HP {c.currentHp}/{c.maxHp}
-                        {c.ac ? ` · AC ${c.ac}` : ""}
+                        {c.currentHp !== undefined && c.maxHp !== undefined
+                          ? `HP ${c.currentHp}/${c.maxHp}${
+                              c.tempHp ? ` (+${c.tempHp} temp)` : ""
+                            }`
+                          : ""}
+                        {c.ac !== undefined
+                          ? `${
+                              c.currentHp !== undefined && c.maxHp !== undefined
+                                ? " · "
+                                : ""
+                            }AC ${c.ac}`
+                          : ""}
                       </div>
-                    )}
+                    ) : null}
 
                     {c.activeConditions.length > 0 && (
                       <div className="condition-chip-row" style={{ marginTop: 4 }}>

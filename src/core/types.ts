@@ -483,6 +483,7 @@ export interface BattleCombatant {
   id: string;
   externalId?: string;
   side: "pc" | "npc";
+  combatantKind?: "pc" | "creature" | "hazard";
   name: string;
   characterKey?: string;
   monsterTemplateId?: string;
@@ -494,12 +495,16 @@ export interface BattleCombatant {
   ac: number;
   maxHp: number;
   currentHp: number;
+  tempHp?: number;
   fortitude?: number;
   reflex?: number;
   will?: number;
   activeConditions: ConditionEntry[];
   persistentDamage?: PersistentDamageEntry[];
   isHiddenFromPlayers: boolean;
+  revealName?: boolean;
+  revealAc?: boolean;
+  hpView?: "none" | "bar" | "words" | "full";
   isDefeated: boolean;
   expendedAbilityUses?: Record<string, number>;
 }
@@ -520,15 +525,27 @@ export interface ActiveBattleState {
 export interface PlayerBattleCombatantView {
   id: string;
   side: "pc" | "npc";
+  combatantKind?: "pc" | "creature" | "hazard";
   name: string;
   characterKey?: string;
+  isOwnedByMe?: boolean;
   linkedTokenId?: string;
   initiative: number | null;
   ac?: number;
   currentHp?: number;
   maxHp?: number;
+  tempHp?: number;
   hpPercent?: number;
-  statusLabel?: "Healthy" | "Wounded" | "Bloodied" | "Critical" | "Defeated";
+  statusLabel?:
+    | "Healthy"
+    | "Wounded"
+    | "Bloodied"
+    | "Critical"
+    | "Defeated"
+    | "Unhurt"
+    | "Hurt"
+    | "Near death"
+    | "Down";
   activeConditions: ConditionEntry[];
   isDefeated: boolean;
 }
