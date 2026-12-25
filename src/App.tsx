@@ -11,6 +11,7 @@ import {
   HelpCircle,
   Compass,
   Plug,
+  Eye,
 } from "lucide-react";
 import { LOGO_URL } from "./core/constants";
 import { createDefaultFightSession, localStore } from "./core/storage";
@@ -152,6 +153,8 @@ import {
   connectorStateToPlayerSnapshot,
   diffConditionCommands,
 } from "./features/connector/adapter";
+import { useFogOfWar } from "./features/fog/useFogOfWar";
+import { FogDrawer } from "./features/fog/FogDrawer";
 
 type ActiveTab = "explore" | "battle" | "combat" | "sheet" | "party" | "gm" | "flow";
 
@@ -182,6 +185,7 @@ export function App() {
   const [feedbackOpen, setFeedbackOpen] = useState<boolean>(false);
   const [helpOpen, setHelpOpen] = useState<boolean>(false);
   const [connectorOpen, setConnectorOpen] = useState<boolean>(false);
+  const [fogOpen, setFogOpen] = useState<boolean>(false);
   const connector = useBattleConnector({
     playerId: obr.playerId,
     isObrReady: obr.isReady,
@@ -978,6 +982,16 @@ export function App() {
       pool.find((c) => c.characterKey === activeCharacterKey) ?? pool[0] ?? null
     );
   }, [isGm, characters, visiblePlayerSheets, activeCharacterKey]);
+
+  const fog = useFogOfWar({
+    isGm,
+    isObrReady: obr.isReady,
+    playerId: obr.playerId,
+    roomId: obr.roomId ?? "standalone",
+    characters,
+    playerOwnedSheets: visiblePlayerSheets,
+    activeBattle,
+  });
 
   const activeFightSession = useMemo(
     () =>
@@ -2758,6 +2772,22 @@ export function App() {
           <button
             type="button"
             className={`btn btn-xs ${
+              fog.config.mode !== "off" ? "btn-secondary" : "btn-ghost"
+            }`}
+            onClick={() => setFogOpen(true)}
+            title="Dynamic Directional Fog of War & Vision"
+          >
+            <Eye size={12} />{" "}
+            {fog.config.mode === "directional_individual" ||
+            fog.config.mode === "directional_shared"
+              ? `Fog ${fog.config.defaultConeAngleDeg}°`
+              : fog.config.mode === "reveal_all"
+              ? "Reveal All"
+              : "Fog"}
+          </button>
+          <button
+            type="button"
+            className={`btn btn-xs ${
               connector.isConnected ? "btn-secondary" : "btn-ghost"
             }`}
             onClick={() => setConnectorOpen(true)}
@@ -3210,6 +3240,17 @@ export function App() {
           sceneTokens={isGm ? obr.gmSceneTokens : obr.sceneTokens}
           monsterTemplates={allMonsterTemplates}
           onClose={() => setConnectorOpen(false)}
+        />
+      )}
+
+      {fogOpen && (
+        <FogDrawer
+          fog={fog}
+          isGm={isGm}
+          isObrAvailable={obr.isObrAvailable}
+          characters={characters}
+          playerOwnedSheets={visiblePlayerSheets}
+          onClose={() => setFogOpen(false)}
         />
       )}
 

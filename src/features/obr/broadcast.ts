@@ -12,6 +12,7 @@ import type {
   SheetSyncRequestPayload,
 } from "../../core/types";
 import type { ConnectorNudgePayload } from "../connector/types";
+import type { FogGlobalConfig, FogHiddenTokensPayload } from "../fog/types";
 
 type Listener<T> = (payload: T) => void;
 
@@ -28,6 +29,9 @@ const localListeners = {
   battleSyncRequest: new Set<Listener<{ playerId: string }>>(),
   playerInitiativeSubmit: new Set<Listener<PlayerInitiativeSubmitPayload>>(),
   connectorNudge: new Set<Listener<ConnectorNudgePayload>>(),
+  fogConfig: new Set<Listener<FogGlobalConfig>>(),
+  fogHiddenTokens: new Set<Listener<FogHiddenTokensPayload>>(),
+  fogSyncRequest: new Set<Listener<{ playerId: string }>>(),
 };
 
 export async function broadcastSaveRequested(
@@ -181,6 +185,48 @@ export async function broadcastConnectorNudge(
     );
   } else {
     localListeners.connectorNudge.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastFogConfig(
+  payload: FogGlobalConfig
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.FOG_CONFIG_SYNC,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.fogConfig.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastFogHiddenTokens(
+  payload: FogHiddenTokensPayload
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.FOG_HIDDEN_TOKENS_SYNC,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.fogHiddenTokens.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastFogSyncRequest(
+  payload: { playerId: string }
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.FOG_SYNC_REQUEST,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.fogSyncRequest.forEach((fn) => fn(payload));
   }
 }
 
@@ -411,6 +457,69 @@ export function subscribeConnectorNudge(
 
   return () => {
     localListeners.connectorNudge.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribeFogConfig(
+  handler: Listener<FogGlobalConfig>
+): () => void {
+  localListeners.fogConfig.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.FOG_CONFIG_SYNC,
+      (event) => {
+        handler(event.data as FogGlobalConfig);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.fogConfig.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribeFogHiddenTokens(
+  handler: Listener<FogHiddenTokensPayload>
+): () => void {
+  localListeners.fogHiddenTokens.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.FOG_HIDDEN_TOKENS_SYNC,
+      (event) => {
+        handler(event.data as FogHiddenTokensPayload);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.fogHiddenTokens.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribeFogSyncRequest(
+  handler: Listener<{ playerId: string }>
+): () => void {
+  localListeners.fogSyncRequest.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.FOG_SYNC_REQUEST,
+      (event) => {
+        handler(event.data as { playerId: string });
+      }
+    );
+  }
+
+  return () => {
+    localListeners.fogSyncRequest.delete(handler);
     unsubObr?.();
   };
 }
