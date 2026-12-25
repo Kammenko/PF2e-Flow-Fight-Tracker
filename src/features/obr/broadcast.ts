@@ -5,6 +5,7 @@ import type {
   CombatEvent,
   PcVitalsPatchPayload,
   PlayerBattleSnapshot,
+  PlayerInitiativeSubmitPayload,
   PlayerSheetAssignedPayload,
   SaveRequestPayload,
   SaveResolvedPayload,
@@ -24,6 +25,7 @@ const localListeners = {
   pcVitalsPatch: new Set<Listener<PcVitalsPatchPayload>>(),
   battleSync: new Set<Listener<PlayerBattleSnapshot>>(),
   battleSyncRequest: new Set<Listener<{ playerId: string }>>(),
+  playerInitiativeSubmit: new Set<Listener<PlayerInitiativeSubmitPayload>>(),
 };
 
 export async function broadcastSaveRequested(
@@ -149,6 +151,20 @@ export async function broadcastBattleSyncRequest(
     );
   } else {
     localListeners.battleSyncRequest.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastPlayerInitiativeSubmit(
+  payload: PlayerInitiativeSubmitPayload
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.PLAYER_INITIATIVE_SUBMIT,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.playerInitiativeSubmit.forEach((fn) => fn(payload));
   }
 }
 
@@ -337,6 +353,27 @@ export function subscribeBattleSyncRequest(
 
   return () => {
     localListeners.battleSyncRequest.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribePlayerInitiativeSubmit(
+  handler: Listener<PlayerInitiativeSubmitPayload>
+): () => void {
+  localListeners.playerInitiativeSubmit.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.PLAYER_INITIATIVE_SUBMIT,
+      (event) => {
+        handler(event.data as PlayerInitiativeSubmitPayload);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.playerInitiativeSubmit.delete(handler);
     unsubObr?.();
   };
 }

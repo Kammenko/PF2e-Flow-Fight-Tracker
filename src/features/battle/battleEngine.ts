@@ -132,6 +132,60 @@ export function rollNpcInitiatives(
   };
 }
 
+/**
+ * Applies a player's IRL initiative submission to their matching PC combatant.
+ * On Round 1 before turns have advanced (activeTurnIndex === 0), automatically
+ * keeps the initiative order sorted; mid-fight, preserves the active turn actor.
+ */
+export function applyPlayerInitiativeToBattle(
+  battle: ActiveBattleState,
+  params: { characterKey: string; characterName?: string; initiative: number }
+): { battle: ActiveBattleState; matchedName: string | null } {
+  if (!Number.isFinite(params.initiative)) {
+    return { battle, matchedName: null };
+  }
+  const initVal = Math.round(params.initiative);
+  let idx = battle.combatants.findIndex(
+    (c) => c.side === "pc" && c.characterKey === params.characterKey
+  );
+  if (idx < 0 && params.characterName) {
+    const lower = params.characterName.trim().toLowerCase();
+    idx = battle.combatants.findIndex(
+      (c) => c.side === "pc" && c.name.trim().toLowerCase() === lower
+    );
+  }
+  if (idx < 0) {
+    return { battle, matchedName: null };
+  }
+
+  const matchedName = battle.combatants[idx].name;
+  const updatedList = battle.combatants.map((c, i) =>
+    i === idx ? { ...c, initiative: initVal } : c
+  );
+
+  // Auto-sort during initial Round 1 setup; preserve active turn actor mid-fight
+  if (battle.round === 1 && battle.activeTurnIndex === 0) {
+    return {
+      battle: {
+        ...battle,
+        combatants: sortCombatantsByInitiative(updatedList),
+        activeTurnIndex: 0,
+        updatedAt: Date.now(),
+      },
+      matchedName,
+    };
+  }
+
+  return {
+    battle: {
+      ...battle,
+      combatants: updatedList,
+      updatedAt: Date.now(),
+    },
+    matchedName,
+  };
+}
+
 function tickCombatantEndTurn(c: BattleCombatant): BattleCombatant {
   const dummySheet = {
     id: c.id,

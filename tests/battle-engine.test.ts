@@ -6,6 +6,7 @@ import {
   createBattleFromEncounter,
   sortCombatantsByInitiative,
   rollNpcInitiatives,
+  applyPlayerInitiativeToBattle,
   advanceBattleTurn,
   monsterToCharacterSheet,
   buildPlayerBattleSnapshot,
@@ -217,4 +218,23 @@ test("computeEncounterThreat computes PF2e XP budget accurately", () => {
   );
   assert.equal(threat.xp, 80);
   assert.equal(threat.label, "Moderate");
+});
+
+test("applyPlayerInitiativeToBattle updates PC initiative and auto-sorts on Round 1 setup", () => {
+  const battle = createBattleFromEncounter({
+    encounter: sampleEncounter,
+    templates: BUILTIN_MONSTER_TEMPLATES,
+    pcs: [pcSheet],
+    fightSessionId: "sess-1",
+  });
+  const withNpcs = rollNpcInitiatives(battle, () => 0.5);
+  const { battle: afterPc, matchedName } = applyPlayerInitiativeToBattle(withNpcs, {
+    characterKey: pcSheet.characterKey,
+    characterName: pcSheet.name,
+    initiative: 27,
+  });
+
+  assert.equal(matchedName, "Valeros");
+  assert.equal(afterPc.combatants[0].name, "Valeros");
+  assert.equal(afterPc.combatants[0].initiative, 27);
 });

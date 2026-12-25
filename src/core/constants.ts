@@ -20,6 +20,7 @@ export const BROADCAST_CHANNELS = {
   PC_VITALS_PATCH: `${EXTENSION_ID}/pc-vitals-patch`,
   BATTLE_SYNC: `${EXTENSION_ID}/battle-sync`,
   BATTLE_SYNC_REQUEST: `${EXTENSION_ID}/battle-sync-request`,
+  PLAYER_INITIATIVE_SUBMIT: `${EXTENSION_ID}/player-initiative-submit`,
 } as const;
 
 export const CONTEXT_MENU_ID = `${EXTENSION_ID}/log-action-on-target`;

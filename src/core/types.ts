@@ -162,6 +162,14 @@ export interface PcVitalsPatchPayload {
   updatedAt: number;
 }
 
+export interface PlayerInitiativeSubmitPayload {
+  characterKey: string;
+  characterName: string;
+  initiative: number;
+  senderPlayerId: string;
+  submittedAt: number;
+}
+
 export interface CharacterSheet {
   id: string;
   characterKey: string;

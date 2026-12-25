@@ -64,6 +64,11 @@ interface BattleTrackerPanelProps {
   onAddMonsterToLiveBattle: (tpl: MonsterTemplate) => void;
   onOpenBattleConsole?: () => void;
   onRotateConsoleKey?: () => void;
+  onSubmitPlayerInitiative?: (
+    characterKey: string,
+    characterName: string,
+    initiative: number
+  ) => void;
   hubRoomId?: string;
   hubSecret?: string;
   isConsoleMode?: boolean;
@@ -104,6 +109,7 @@ export function BattleTrackerPanel({
   onAddMonsterToLiveBattle,
   onOpenBattleConsole,
   onRotateConsoleKey,
+  onSubmitPlayerInitiative,
   hubRoomId,
   hubSecret,
   isConsoleMode = false,
@@ -116,6 +122,8 @@ export function BattleTrackerPanel({
   const [editingCondId, setEditingCondId] = useState<string | null>(null);
   const [quickCondText, setQuickCondText] = useState<string>("");
   const [hubDrawerOpen, setHubDrawerOpen] = useState(false);
+  const [playerInitDrafts, setPlayerInitDrafts] = useState<Record<string, string>>({});
+  const [playerInitSent, setPlayerInitSent] = useState<Record<string, number>>({});
 
   const allTemplates = useMemo(() => {
     void catalogVersion;
@@ -129,19 +137,111 @@ export function BattleTrackerPanel({
 
   // ---------- PLAYER VIEW ----------
   if (!isGm) {
+    const primaryPlayerSheets = characters.filter(
+      (c) => (c.sheetKind ?? "character") === "character"
+    );
+    const initiativeSheets =
+      primaryPlayerSheets.length > 0 ? primaryPlayerSheets : characters;
+
+    const handlePlayerInitSubmit = (sheet: CharacterSheet) => {
+      if (!onSubmitPlayerInitiative) return;
+      const raw = (playerInitDrafts[sheet.characterKey] ?? "").trim();
+      if (!raw) return;
+      const parsed = Number(raw);
+      if (!Number.isFinite(parsed)) return;
+      const rounded = Math.round(parsed);
+      onSubmitPlayerInitiative(sheet.characterKey, sheet.name, rounded);
+      setPlayerInitSent((prev) => ({ ...prev, [sheet.characterKey]: rounded }));
+    };
+
+    const renderPlayerInitCard = () => {
+      if (!onSubmitPlayerInitiative || initiativeSheets.length === 0) return null;
+      return (
+        <section className="card">
+          <div className="card-header">
+            <h3 className="card-title">
+              <Dices size={14} /> Your Initiative
+            </h3>
+            <span className="row-sub">Roll IRL &amp; send to GM</span>
+          </div>
+          <div className="stack-xs">
+            {initiativeSheets.map((sheet) => {
+              const liveEntry = playerSnapshot?.combatants.find(
+                (c) =>
+                  c.side === "pc" &&
+                  c.name.trim().toLowerCase() === sheet.name.trim().toLowerCase()
+              );
+              const syncedVal = liveEntry?.initiative ?? playerInitSent[sheet.characterKey];
+              const draftVal =
+                playerInitDrafts[sheet.characterKey] ??
+                (syncedVal !== null && syncedVal !== undefined ? String(syncedVal) : "");
+
+              return (
+                <div key={sheet.characterKey} className="inline-add-row">
+                  <span
+                    className="row-title"
+                    style={{
+                      minWidth: 0,
+                      flex: 1,
+                      overflow: "hidden",
+                      textOverflow: "ellipsis",
+                      whiteSpace: "nowrap",
+                    }}
+                  >
+                    {sheet.name}
+                  </span>
+                  <input
+                    className="input input-xs"
+                    style={{ width: 78, flex: "0 0 78px", textAlign: "center" }}
+                    type="number"
+                    placeholder="Roll"
+                    aria-label={`Initiative for ${sheet.name}`}
+                    value={draftVal}
+                    onChange={(e) =>
+                      setPlayerInitDrafts((prev) => ({
+                        ...prev,
+                        [sheet.characterKey]: e.target.value,
+                      }))
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handlePlayerInitSubmit(sheet);
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    disabled={!draftVal.trim()}
+                    onClick={() => handlePlayerInitSubmit(sheet)}
+                  >
+                    Set
+                  </button>
+                  {syncedVal !== null && syncedVal !== undefined && (
+                    <span className="badge badge-ok" title="Synced to GM Battle Tracker">
+                      {syncedVal} ✓
+                    </span>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </section>
+      );
+    };
+
     if (!playerSnapshot || !playerSnapshot.visible) {
       return (
         <div className="panel-stack">
+          {renderPlayerInitCard()}
           <div className="empty-state">
             <Swords size={20} style={{ marginBottom: 6, opacity: 0.7 }} />
             <div>
               {playerSnapshot?.name
-                ? `${playerSnapshot.name} (Round ${playerSnapshot.round ?? 1}) — Initiative is currently hidden by the GM.`
+                ? `${playerSnapshot.name} (Round ${playerSnapshot.round ?? 1}) — Initiative order is currently hidden by the GM.`
                 : "No active battle yet."}
             </div>
             <div className="row-sub" style={{ marginTop: 4 }}>
-              When your GM starts a battle and shares initiative, turn order and active
-              conditions appear here live.
+              You can enter your rolled initiative above anytime—it sends directly to the
+              GM. When your GM shares turn order, it appears here live.
             </div>
           </div>
         </div>
@@ -150,6 +250,7 @@ export function BattleTrackerPanel({
 
     return (
       <div className="panel-stack">
+        {renderPlayerInitCard()}
         <section className="card">
           <div className="card-header">
             <h2 className="card-title">
@@ -323,6 +424,12 @@ export function BattleTrackerPanel({
       HP_MODE_CYCLE[
         (HP_MODE_CYCLE.indexOf(vis.playerMonsterHp) + 1) % HP_MODE_CYCLE.length
       ];
+    const missingInitCount = activeBattle.combatants.filter(
+      (c) => c.initiative === null
+    ).length;
+    const missingNpcInitCount = activeBattle.combatants.filter(
+      (c) => c.side === "npc" && c.initiative === null
+    ).length;
 
     return (
       <div className="panel-stack">
@@ -354,6 +461,37 @@ export function BattleTrackerPanel({
               </button>
             </div>
           </div>
+
+          {/* Automatic Initiative Setup Bar (disappears once everyone has an Initiative) */}
+          {missingInitCount > 0 && (
+            <div className="init-setup-bar">
+              <span className="row-sub">
+                <Dices size={11} style={{ verticalAlign: "-2px", marginRight: 4 }} />
+                <strong>{missingInitCount}</strong> missing init (players can enter theirs
+                in Battle)
+              </span>
+              <div className="btn-row">
+                {missingNpcInitCount > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-primary btn-xs"
+                    onClick={onRollNpcInit}
+                    title="Roll 1d20 + Perception for all NPCs without initiative"
+                  >
+                    <Dices size={11} /> Roll NPCs
+                  </button>
+                )}
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  onClick={onSortInit}
+                  title="Sort combatants descending by Initiative"
+                >
+                  Sort
+                </button>
+              </div>
+            </div>
+          )}
 
           {/* Collapsible GM Visibility, Initiative Tools & Reinforcements */}
           <details className="disclosure disclosure-subtle">
@@ -498,19 +636,23 @@ export function BattleTrackerPanel({
                   c.isHiddenFromPlayers ? "battle-row-hidden" : ""
                 } ${c.isDefeated ? "battle-row-defeated" : ""}`}
               >
-                <input
-                  className="init-input"
-                  type="number"
-                  value={c.initiative ?? ""}
-                  placeholder="—"
-                  title={`Initiative (bonus +${c.initiativeBonus})`}
-                  onChange={(e) =>
-                    updateCombatant(c.id, {
-                      initiative:
-                        e.target.value.trim() === "" ? null : Number(e.target.value),
-                    })
-                  }
-                />
+                <div className="init-col">
+                  <input
+                    className="init-input"
+                    type="number"
+                    value={c.initiative ?? ""}
+                    placeholder="—"
+                    aria-label={`Initiative for ${c.name}`}
+                    title={`Click to set Initiative (bonus +${c.initiativeBonus})`}
+                    onChange={(e) =>
+                      updateCombatant(c.id, {
+                        initiative:
+                          e.target.value.trim() === "" ? null : Number(e.target.value),
+                      })
+                    }
+                  />
+                  <span className="init-col-label">INIT</span>
+                </div>
 
                 <div style={{ flex: 1, minWidth: 0 }}>
                   <div className="card-header" style={{ gap: 4 }}>

@@ -53,6 +53,7 @@ import {
   broadcastBattleSyncRequest,
   broadcastCombatEvent,
   broadcastPcVitalsPatch,
+  broadcastPlayerInitiativeSubmit,
   broadcastPlayerSheetAssigned,
   broadcastSaveResolved,
   broadcastSheetSyncRequest,
@@ -61,6 +62,7 @@ import {
   subscribeCastFlash,
   subscribeCombatEvent,
   subscribePcVitalsPatch,
+  subscribePlayerInitiativeSubmit,
   subscribePlayerSheetAssigned,
   subscribeSaveRequested,
   subscribeSaveResolved,
@@ -102,6 +104,7 @@ import { HelpModal } from "./features/help/HelpModal";
 import { BattleTrackerPanel } from "./features/battle/BattleTrackerPanel";
 import {
   advanceBattleTurn,
+  applyPlayerInitiativeToBattle,
   buildPlayerBattleSnapshot,
   createBattleFromEncounter,
   monsterToCharacterSheet,
@@ -185,6 +188,7 @@ export function App() {
     () => {}
   );
   const autoAppliedEventIdsRef = useRef<Set<string>>(new Set());
+  const pendingPlayerInitiativesRef = useRef<Record<string, number>>({});
   const [aoePreview, setAoePreview] = useState<AoeLivePreviewState>({
     squaresCount: 0,
     caughtTargets: [],
@@ -733,6 +737,30 @@ export function App() {
       void broadcastBattleSync(snap);
     });
 
+    const unsubPlayerInit = subscribePlayerInitiativeSubmit((payload) => {
+      if (!isGm) return;
+      if (!Number.isFinite(payload.initiative)) return;
+      const initVal = Math.round(payload.initiative);
+      pendingPlayerInitiativesRef.current[payload.characterKey] = initVal;
+
+      const cur = latestRef.current.activeBattle;
+      if (cur && cur.status === "active") {
+        const { battle: updated, matchedName } = applyPlayerInitiativeToBattle(cur, {
+          characterKey: payload.characterKey,
+          characterName: payload.characterName,
+          initiative: initVal,
+        });
+        if (matchedName) {
+          persistAndSyncBattleRef.current(updated);
+          setUndoToast(`🎲 ${matchedName} set Initiative to ${initVal}.`);
+        }
+      } else {
+        setUndoToast(
+          `🎲 ${payload.characterName} pre-rolled Initiative ${initVal} (will apply on Start Fight).`
+        );
+      }
+    });
+
     if (!isGm) {
       void broadcastSheetSyncRequest({
         playerId: obr.playerId,
@@ -751,6 +779,7 @@ export function App() {
       unsubVitals();
       unsubBattleSync();
       unsubBattleSyncReq();
+      unsubPlayerInit();
     };
   }, [
     obr.isReady,
@@ -1729,12 +1758,28 @@ export function App() {
       localStore.setActiveSessionId(freshSession.id);
       void localStore.saveFightSession(freshSession);
 
-      const initialBattle = createBattleFromEncounter({
+      const initialBattleRaw = createBattleFromEncounter({
         encounter: enc,
         templates: allMonsterTemplates,
         pcs: latestRef.current.characters,
         fightSessionId: freshSession.id,
       });
+
+      // Apply any player initiatives submitted right before the GM clicked Start Fight
+      const preRolled = pendingPlayerInitiativesRef.current;
+      let initialBattle = initialBattleRaw;
+      if (Object.keys(preRolled).length > 0) {
+        const merged = initialBattleRaw.combatants.map((c) =>
+          c.side === "pc" && c.characterKey && preRolled[c.characterKey] !== undefined
+            ? { ...c, initiative: preRolled[c.characterKey] }
+            : c
+        );
+        initialBattle = {
+          ...initialBattleRaw,
+          combatants: sortCombatantsByInitiative(merged),
+        };
+        pendingPlayerInitiativesRef.current = {};
+      }
 
       const syncedBattle = await spawnOrRevealEncounterTokens(
         initialBattle,
@@ -2329,6 +2374,19 @@ export function App() {
     setUndoToast("Rotated Battle Console secret key (old browser tabs disconnected).");
   }, [effectiveBridgeRoomId]);
 
+  const handleSubmitPlayerInitiative = useCallback(
+    (characterKey: string, characterName: string, initiative: number) => {
+      void broadcastPlayerInitiativeSubmit({
+        characterKey,
+        characterName,
+        initiative,
+        senderPlayerId: obr.playerId,
+        submittedAt: Date.now(),
+      });
+    },
+    [obr.playerId]
+  );
+
   const activeSessionBeatsCount = activeFightSession?.events.length ?? 0;
 
   return (
@@ -2549,7 +2607,7 @@ export function App() {
             playerSnapshot={playerBattleSnapshot}
             encounters={plannedEncounters}
             customTemplates={monsterTemplates}
-            characters={characters}
+            characters={isGm ? characters : visiblePlayerSheets}
             gmSceneTokens={obr.gmSceneTokens}
             isObrAvailable={obr.isObrAvailable}
             activeNpcCombatantId={activeNpcCombatant?.id ?? null}
@@ -2571,6 +2629,7 @@ export function App() {
             onSpawnCombatantToken={handleSpawnCombatantToken}
             onToggleCombatantHidden={handleToggleCombatantHidden}
             onAddMonsterToLiveBattle={handleAddMonsterToLiveBattle}
+            onSubmitPlayerInitiative={!isGm ? handleSubmitPlayerInitiative : undefined}
             onOpenBattleConsole={
               isGm && isBattleRealtimeConfigured()
                 ? handleOpenBattleConsole

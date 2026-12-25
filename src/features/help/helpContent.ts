@@ -39,8 +39,8 @@ export const HELP_SECTIONS: HelpSection[] = [
         text: "Build fights ahead of time in Battle → Planner (or Import a list like '3x Goblin Warrior'), then click Start Fight to reveal/spawn tokens and share initiative.",
       },
       {
-        lead: "4. Roll IRL dice & tap outcomes (Combat tab)",
-        text: "Right-click any token on the map → 'Log Attack / Spell on Target', roll your physical dice, enter optional damage, and tap Crit Success, Success, Fail, or Crit Fail.",
+        lead: "4. Roll IRL initiative & combat dice",
+        text: "Players type their rolled Initiative right at the top of their Battle tab (auto-syncing into the GM's turn order even if the GM keeps enemies hidden). During combat, right-click any map token → 'Log Attack / Spell on Target', roll IRL dice, and tap Crit Success, Success, Fail, or Crit Fail.",
       },
     ],
     tip: "Standalone preview tip: Opening the URL outside Owlbear Rodeo shows a Role: GM / PLAYER switch in the header so you can test both views safely.",
