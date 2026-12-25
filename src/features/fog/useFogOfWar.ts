@@ -1,9 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import OBR, { isImage } from "@owlbear-rodeo/sdk";
-import type {
-  ActiveBattleState,
-  CharacterSheet,
-} from "../../core/types";
+import type { ActiveBattleState, CharacterSheet } from "../../core/types";
 import {
   broadcastFogConfig,
   broadcastFogHiddenTokens,
@@ -18,25 +15,31 @@ import {
   clearLocalFogAndVision,
   collectGmHiddenTokensForBroadcast,
   deleteAllManagedWalls,
+  ensureSharedSceneFogClearForGm,
   loadSavedFogConfig,
   readSceneWallsAndDoors,
   rotateTokenFacing,
   saveFogConfigLocal,
   scheduleLocalFogRender,
   startWallDrawTool,
-  syncObrSceneFogFill,
   toggleDoorBlocking,
 } from "./fogEngine";
 import {
   DEFAULT_FOG_CONFIG,
+  DEFAULT_WEAK_SENSES,
   type FogDoorInfo,
   type FogGlobalConfig,
   type FogHiddenTokenInfo,
   type FogViewer,
   type FogVisionMode,
   type TokenVisionOverride,
+  type WeakSenseEntry,
+  type WeakSenseKind,
 } from "./types";
-import { inferPf2eVisionRangeFt } from "./visibilityMath";
+import {
+  inferPf2eVisionRangeFt,
+  inferPf2eWeakSenses,
+} from "./visibilityMath";
 
 export interface UseFogOfWarReturn {
   config: FogGlobalConfig;
@@ -45,7 +48,17 @@ export interface UseFogOfWarReturn {
   drawingMode: "none" | "wall" | "door";
   updateConfig: (patch: Partial<FogGlobalConfig>) => void;
   setMode: (mode: FogVisionMode) => void;
+  setDefaultWeakSense: (
+    kind: WeakSenseKind,
+    patch: Partial<WeakSenseEntry>
+  ) => void;
   setTokenOverride: (tokenId: string, patch: Partial<TokenVisionOverride>) => void;
+  removeTokenOverride: (tokenId: string) => void;
+  setTokenWeakSense: (
+    tokenId: string,
+    kind: WeakSenseKind,
+    patch: Partial<WeakSenseEntry>
+  ) => void;
   resetExploredForAll: () => void;
   enforceHiddenEnemiesNow: () => Promise<number>;
   startDrawWall: () => Promise<void>;
@@ -53,7 +66,25 @@ export interface UseFogOfWarReturn {
   stopDrawing: () => void;
   toggleDoor: (doorId: string, blocking: boolean) => Promise<void>;
   clearManagedWalls: () => Promise<number>;
-  rotateMyFacing: (opts: { deltaDeg?: number; absoluteDeg?: number }) => Promise<void>;
+  rotateMyFacing: (opts: {
+    tokenId?: string;
+    deltaDeg?: number;
+    absoluteDeg?: number;
+  }) => Promise<void>;
+}
+
+function hydrateFogConfig(saved: FogGlobalConfig | null): FogGlobalConfig {
+  if (!saved) return { ...DEFAULT_FOG_CONFIG };
+  return {
+    ...DEFAULT_FOG_CONFIG,
+    ...saved,
+    defaultWeakSenses:
+      Array.isArray(saved.defaultWeakSenses) && saved.defaultWeakSenses.length > 0
+        ? saved.defaultWeakSenses
+        : DEFAULT_WEAK_SENSES.map((s) => ({ ...s })),
+    tokenOverrides: saved.tokenOverrides ?? {},
+    partyTokenIds: Array.isArray(saved.partyTokenIds) ? saved.partyTokenIds : [],
+  };
 }
 
 export function useFogOfWar(params: {
@@ -75,10 +106,9 @@ export function useFogOfWar(params: {
     activeBattle,
   } = params;
 
-  const [config, setConfig] = useState<FogGlobalConfig>(() => {
-    const saved = loadSavedFogConfig();
-    return saved ? { ...DEFAULT_FOG_CONFIG, ...saved } : { ...DEFAULT_FOG_CONFIG };
-  });
+  const [config, setConfig] = useState<FogGlobalConfig>(() =>
+    hydrateFogConfig(loadSavedFogConfig())
+  );
   const [hiddenTokens, setHiddenTokens] = useState<FogHiddenTokenInfo[]>([]);
   const [doors, setDoors] = useState<FogDoorInfo[]>([]);
   const [wallCount, setWallCount] = useState<number>(0);
@@ -93,10 +123,12 @@ export function useFogOfWar(params: {
 
   const exploredScopeKey = `${roomId || "standalone"}_${playerId || "player"}`;
 
-  // Keep partyTokenIds updated on GM side automatically from linked PC sheets
-  const partyTokenIds = characters
+  // Include both linked PC sheets AND any custom viewer tokens configured by the GM
+  const linkedPcIds = characters
     .map((c) => c.linkedTokenId)
     .filter((id): id is string => Boolean(id));
+  const configuredTokenIds = Object.keys(config.tokenOverrides);
+  const partyTokenIds = Array.from(new Set([...linkedPcIds, ...configuredTokenIds]));
   const partyTokenSig = partyTokenIds.join(",");
 
   const stealthedTokenIds = (activeBattle?.combatants ?? [])
@@ -104,7 +136,6 @@ export function useFogOfWar(params: {
     .map((c) => c.linkedTokenId as string);
   const stealthedSig = stealthedTokenIds.join(",");
 
-  // Helper to broadcast current hidden enemy positions from GM -> Players
   const pushGmHiddenTokensSnapshot = useCallback(async () => {
     if (!isGm || !isObrReady) return;
     const cfg = configRef.current;
@@ -122,7 +153,6 @@ export function useFogOfWar(params: {
     await broadcastFogHiddenTokens({ tokens: list, updatedAt: Date.now() });
   }, [isGm, isObrReady, partyTokenSig, stealthedSig]);
 
-  // Core refresh: reads current scene items + walls and updates local fog/vision render
   const recomputeVisionNow = useCallback(async () => {
     if (!isObrReady || !OBR.isAvailable || !OBR.isReady) return;
     const ready = await OBR.scene.isReady();
@@ -135,7 +165,8 @@ export function useFogOfWar(params: {
 
     const cfg = configRef.current;
     if (isGm) {
-      // GM sees unobstructed scene + broadcasts hidden enemy snapshots when active
+      // GM NEVER has dynamic fog — keep shared OBR scene fog clear & local fog empty!
+      await ensureSharedSceneFogClearForGm();
       await clearLocalFogAndVision();
       if (cfg.mode !== "off" && cfg.hideOutOfSightTokens) {
         await pushGmHiddenTokensSnapshot();
@@ -158,10 +189,7 @@ export function useFogOfWar(params: {
         .map((s) => s.linkedTokenId)
         .filter((id): id is string => Boolean(id))
     );
-    const sharedTokenIds = new Set([
-      ...cfg.partyTokenIds,
-      ...ownedTokenIds,
-    ]);
+    const sharedTokenIds = new Set([...cfg.partyTokenIds, ...ownedTokenIds]);
 
     const viewerTokenIds =
       cfg.mode === "directional_shared" ? sharedTokenIds : ownedTokenIds;
@@ -179,12 +207,13 @@ export function useFogOfWar(params: {
 
       const sheet = sheetByToken.get(item.id);
       const rangeFt =
-        override?.rangeFt ??
-        inferPf2eVisionRangeFt(sheet, cfg.defaultRangeFt);
-      const coneAngleDeg =
-        override?.coneAngleDeg ?? cfg.defaultConeAngleDeg;
+        override?.rangeFt ?? inferPf2eVisionRangeFt(sheet, cfg.defaultRangeFt);
+      const coneAngleDeg = override?.coneAngleDeg ?? cfg.defaultConeAngleDeg;
       const facingOffsetDeg =
         override?.facingOffsetDeg ?? cfg.defaultFacingOffsetDeg;
+      const weakSenses =
+        override?.weakSenses ??
+        inferPf2eWeakSenses(sheet, cfg.defaultWeakSenses);
 
       viewers.push({
         tokenId: item.id,
@@ -192,6 +221,7 @@ export function useFogOfWar(params: {
         facingDeg: item.rotation + facingOffsetDeg,
         coneAngleDeg,
         rangePx: Math.max(dpi, (rangeFt / 5) * dpi),
+        weakSenses,
       });
     }
 
@@ -215,7 +245,6 @@ export function useFogOfWar(params: {
   const recomputeRef = useRef(recomputeVisionNow);
   recomputeRef.current = recomputeVisionNow;
 
-  // Subscribe to OBR scene item changes (debounced ~60ms for silky 60fps updates)
   useEffect(() => {
     if (!isObrReady || !OBR.isAvailable || !OBR.isReady) return;
     let timer: ReturnType<typeof setTimeout> | null = null;
@@ -239,7 +268,6 @@ export function useFogOfWar(params: {
     };
   }, [isObrReady]);
 
-  // Re-render whenever config, hiddenTokens, or owned sheets change
   useEffect(() => {
     if (config.exploredResetNonce !== lastResetNonceRef.current) {
       lastResetNonceRef.current = config.exploredResetNonce;
@@ -248,13 +276,12 @@ export function useFogOfWar(params: {
     void recomputeRef.current();
   }, [config, hiddenTokens, playerOwnedSheets, exploredScopeKey]);
 
-  // Broadcast subscriptions (GM <-> Players)
   useEffect(() => {
     if (!isObrReady) return;
 
     const unsubCfg = subscribeFogConfig((incoming) => {
       if (isGm) return;
-      setConfig(incoming);
+      setConfig(hydrateFogConfig(incoming));
     });
 
     const unsubHidden = subscribeFogHiddenTokens((payload) => {
@@ -287,17 +314,22 @@ export function useFogOfWar(params: {
     (patch: Partial<FogGlobalConfig>) => {
       if (!isGm) return;
       setConfig((prev) => {
+        const nextOverrides = patch.tokenOverrides ?? prev.tokenOverrides;
+        const mergedParty = Array.from(
+          new Set([
+            ...partyTokenSig.split(",").filter(Boolean),
+            ...Object.keys(nextOverrides),
+          ])
+        );
         const next: FogGlobalConfig = {
           ...prev,
           ...patch,
-          partyTokenIds: partyTokenSig.split(",").filter(Boolean),
+          partyTokenIds: mergedParty,
           updatedAt: Date.now(),
         };
         saveFogConfigLocal(next);
         void broadcastFogConfig(next);
-        if (patch.mode !== undefined) {
-          void syncObrSceneFogFill(patch.mode);
-        }
+        void ensureSharedSceneFogClearForGm();
         return next;
       });
     },
@@ -327,6 +359,26 @@ export function useFogOfWar(params: {
     [isGm, updateConfig, partyTokenSig, stealthedSig, pushGmHiddenTokensSnapshot]
   );
 
+  const setDefaultWeakSense = useCallback(
+    (kind: WeakSenseKind, patch: Partial<WeakSenseEntry>) => {
+      if (!isGm) return;
+      const list = configRef.current.defaultWeakSenses.map((s) =>
+        s.kind === kind ? { ...s, ...patch, kind } : s
+      );
+      if (!list.some((s) => s.kind === kind)) {
+        const base = DEFAULT_WEAK_SENSES.find((s) => s.kind === kind) ?? {
+          kind,
+          rangeFt: 30,
+          throughWalls: kind !== "scent",
+          enabled: true,
+        };
+        list.push({ ...base, ...patch, kind });
+      }
+      updateConfig({ defaultWeakSenses: list });
+    },
+    [isGm, updateConfig]
+  );
+
   const setTokenOverride = useCallback(
     (tokenId: string, patch: Partial<TokenVisionOverride>) => {
       if (!isGm) return;
@@ -339,6 +391,44 @@ export function useFogOfWar(params: {
       });
     },
     [isGm, updateConfig]
+  );
+
+  const removeTokenOverride = useCallback(
+    (tokenId: string) => {
+      if (!isGm) return;
+      const copy = { ...configRef.current.tokenOverrides };
+      delete copy[tokenId];
+      updateConfig({ tokenOverrides: copy });
+    },
+    [isGm, updateConfig]
+  );
+
+  const setTokenWeakSense = useCallback(
+    (
+      tokenId: string,
+      kind: WeakSenseKind,
+      patch: Partial<WeakSenseEntry>
+    ) => {
+      if (!isGm) return;
+      const existing = configRef.current.tokenOverrides[tokenId] ?? { tokenId };
+      const baseList = (
+        existing.weakSenses ?? configRef.current.defaultWeakSenses
+      ).map((s) => ({ ...s }));
+      const idx = baseList.findIndex((s) => s.kind === kind);
+      if (idx >= 0) {
+        baseList[idx] = { ...baseList[idx], ...patch, kind };
+      } else {
+        const def = DEFAULT_WEAK_SENSES.find((s) => s.kind === kind) ?? {
+          kind,
+          rangeFt: 30,
+          throughWalls: kind !== "scent",
+          enabled: true,
+        };
+        baseList.push({ ...def, ...patch, kind });
+      }
+      setTokenOverride(tokenId, { weakSenses: baseList });
+    },
+    [isGm, setTokenOverride]
   );
 
   const resetExploredForAll = useCallback(() => {
@@ -405,9 +495,14 @@ export function useFogOfWar(params: {
   }, []);
 
   const rotateMyFacing = useCallback(
-    async (opts: { deltaDeg?: number; absoluteDeg?: number }) => {
-      const targetTokenId = playerOwnedSheets.find((s) => s.linkedTokenId)
-        ?.linkedTokenId;
+    async (opts: {
+      tokenId?: string;
+      deltaDeg?: number;
+      absoluteDeg?: number;
+    }) => {
+      const targetTokenId =
+        opts.tokenId ??
+        playerOwnedSheets.find((s) => s.linkedTokenId)?.linkedTokenId;
       if (!targetTokenId) return;
       await rotateTokenFacing(targetTokenId, opts);
       await recomputeRef.current();
@@ -422,7 +517,10 @@ export function useFogOfWar(params: {
     drawingMode,
     updateConfig,
     setMode,
+    setDefaultWeakSense,
     setTokenOverride,
+    removeTokenOverride,
+    setTokenWeakSense,
     resetExploredForAll,
     enforceHiddenEnemiesNow,
     startDrawWall,

@@ -3,9 +3,11 @@ import {
   Compass,
   DoorClosed,
   DoorOpen,
+  Ear,
   Eye,
   EyeOff,
   PenTool,
+  Plus,
   RotateCcw,
   RotateCw,
   Shield,
@@ -14,9 +16,19 @@ import {
   Users,
   X,
 } from "lucide-react";
-import type { CharacterSheet } from "../../core/types";
+import type { CharacterSheet, TokenRef } from "../../core/types";
 import type { UseFogOfWarReturn } from "./useFogOfWar";
-import type { FogVisionMode } from "./types";
+import {
+  DEFAULT_WEAK_SENSES,
+  WEAK_SENSE_META,
+  type FogVisionMode,
+  type WeakSenseEntry,
+  type WeakSenseKind,
+} from "./types";
+import {
+  inferPf2eVisionRangeFt,
+  inferPf2eWeakSenses,
+} from "./visibilityMath";
 
 interface FogDrawerProps {
   fog: UseFogOfWarReturn;
@@ -24,6 +36,7 @@ interface FogDrawerProps {
   isObrAvailable: boolean;
   characters: CharacterSheet[];
   playerOwnedSheets: CharacterSheet[];
+  sceneTokens: TokenRef[];
   onClose: () => void;
 }
 
@@ -35,27 +48,46 @@ const FACING_OFFSETS = [
   { label: "Left", value: 180 },
 ] as const;
 
-const MODE_META: Record<
-  FogVisionMode,
-  { label: string; desc: string }
-> = {
+const WEAK_SENSE_KINDS: WeakSenseKind[] = [
+  "hearing",
+  "scent",
+  "tremorsense",
+  "lifesense",
+];
+
+const MODE_META: Record<FogVisionMode, { label: string; desc: string }> = {
   off: {
     label: "Off",
     desc: "Dynamic fog disabled. Normal Owlbear map behavior.",
   },
   directional_individual: {
     label: "Directional (Per-Player)",
-    desc: "Each player sees only through their own PC's facing cone. Unexplored is black; explored shows dimmed structures without unseen monsters.",
+    desc: "Players see only through their own token's facing cone. GM view stays 100% clear.",
   },
   directional_shared: {
     label: "Shared Party Vision",
-    desc: "Players share combined directional vision cones across all linked party tokens.",
+    desc: "Players share combined directional cones across all party tokens. GM view stays 100% clear.",
   },
   reveal_all: {
     label: "Everyone Sees Everything",
-    desc: "Clears fog and reveals the entire map & non-stealthed tokens to all players.",
+    desc: "Clears all player fog & reveals the entire map and non-stealthed tokens.",
   },
 };
+
+function findSense(
+  list: WeakSenseEntry[],
+  kind: WeakSenseKind
+): WeakSenseEntry {
+  return (
+    list.find((s) => s.kind === kind) ??
+    DEFAULT_WEAK_SENSES.find((s) => s.kind === kind) ?? {
+      kind,
+      rangeFt: 30,
+      throughWalls: kind !== "scent",
+      enabled: false,
+    }
+  );
+}
 
 export function FogDrawer({
   fog,
@@ -63,18 +95,34 @@ export function FogDrawer({
   isObrAvailable,
   characters,
   playerOwnedSheets,
+  sceneTokens,
   onClose,
 }: FogDrawerProps) {
   const [notice, setNotice] = useState<string | null>(null);
+  const [selectedAddTokenId, setSelectedAddTokenId] = useState<string>("");
   const { config } = fog;
 
-  const linkedPcs = characters.filter((c) => Boolean(c.linkedTokenId));
-  const myPrimaryPc = playerOwnedSheets.find((s) => Boolean(s.linkedTokenId));
-  const myOverride = myPrimaryPc?.linkedTokenId
-    ? config.tokenOverrides[myPrimaryPc.linkedTokenId]
-    : undefined;
-  const myAngle = myOverride?.coneAngleDeg ?? config.defaultConeAngleDeg;
-  const myRangeFt = myOverride?.rangeFt ?? config.defaultRangeFt;
+  const tokenById = new Map(sceneTokens.map((t) => [t.id, t]));
+  const sheetByTokenId = new Map<string, CharacterSheet>();
+  for (const c of characters) {
+    if (c.linkedTokenId) sheetByTokenId.set(c.linkedTokenId, c);
+  }
+
+  // Build unified per-token list: all linked PC/companion tokens + any extra tokens added by GM
+  const managedTokenIds = Array.from(
+    new Set([
+      ...characters
+        .map((c) => c.linkedTokenId)
+        .filter((id): id is string => Boolean(id)),
+      ...Object.keys(config.tokenOverrides),
+    ])
+  );
+  const managedSet = new Set(managedTokenIds);
+  const addableTokens = sceneTokens.filter((t) => !managedSet.has(t.id));
+
+  const myLinkedSheets = playerOwnedSheets.filter((s) =>
+    Boolean(s.linkedTokenId)
+  );
 
   return (
     <div
@@ -83,10 +131,10 @@ export function FogDrawer({
       aria-modal="true"
       aria-label="Dynamic Fog of War and Vision"
     >
-      <div className="modal-card" style={{ maxWidth: 450 }}>
+      <div className="modal-card" style={{ maxWidth: 480, maxHeight: "88vh", overflowY: "auto" }}>
         <div className="card-header">
           <h3 className="card-title">
-            <Eye size={14} /> Dynamic Fog &amp; Directional Vision
+            <Eye size={14} /> Dynamic Fog, Vision &amp; Senses
           </h3>
           <button
             type="button"
@@ -107,92 +155,140 @@ export function FogDrawer({
               </div>
             </div>
 
-            {myPrimaryPc ? (
-              <>
-                <div className="row-sub">
-                  <strong>{myPrimaryPc.name}</strong> · Vision Cone:{" "}
-                  <strong>{myAngle >= 360 ? "360° (Full)" : `${myAngle}°`}</strong> ·
-                  Range: <strong>{myRangeFt} ft</strong>
-                </div>
+            {myLinkedSheets.length > 0 ? (
+              myLinkedSheets.map((sheet) => {
+                const tid = sheet.linkedTokenId as string;
+                const ov = config.tokenOverrides[tid];
+                const isBlinded = ov?.enabled === false;
+                const myAngle = ov?.coneAngleDeg ?? config.defaultConeAngleDeg;
+                const myRangeFt =
+                  ov?.rangeFt ??
+                  inferPf2eVisionRangeFt(sheet, config.defaultRangeFt);
+                const mySenses = (
+                  ov?.weakSenses ??
+                  inferPf2eWeakSenses(sheet, config.defaultWeakSenses)
+                ).filter((s) => s.enabled);
 
-                {myAngle < 360 && (
+                return (
                   <div
+                    key={sheet.characterKey}
+                    className="stack-xs"
                     style={{
-                      borderTop:
+                      padding: 8,
+                      borderRadius: 8,
+                      border:
                         "1px solid var(--border-subtle, rgba(255,255,255,0.08))",
-                      paddingTop: 8,
                     }}
                   >
-                    <div className="field-label">
-                      <Compass size={11} /> Turn Your Facing Direction
+                    <div className="row-title">
+                      {sheet.name}{" "}
+                      {isBlinded && (
+                        <span className="pill pill-danger">Blinded</span>
+                      )}
                     </div>
-                    <div className="row-sub" style={{ marginBottom: 6 }}>
-                      Rotate your token directly on the map, or tap a button
-                      below to look around:
+                    <div className="row-sub">
+                      Sight:{" "}
+                      <strong>
+                        {isBlinded
+                          ? "None"
+                          : myAngle >= 360
+                          ? `360° · ${myRangeFt} ft`
+                          : `${myAngle}° cone · ${myRangeFt} ft`}
+                      </strong>
                     </div>
-                    <div className="btn-row" style={{ flexWrap: "wrap", gap: 6 }}>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-xs"
-                        disabled={!isObrAvailable}
-                        onClick={() => void fog.rotateMyFacing({ deltaDeg: -45 })}
-                      >
-                        <RotateCcw size={11} /> -45°
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-secondary btn-xs"
-                        disabled={!isObrAvailable}
-                        onClick={() => void fog.rotateMyFacing({ deltaDeg: 45 })}
-                      >
-                        <RotateCw size={11} /> +45°
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-xs"
-                        disabled={!isObrAvailable}
-                        onClick={() => void fog.rotateMyFacing({ absoluteDeg: 0 })}
-                      >
-                        N
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-xs"
-                        disabled={!isObrAvailable}
-                        onClick={() => void fog.rotateMyFacing({ absoluteDeg: 90 })}
-                      >
-                        E
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-xs"
-                        disabled={!isObrAvailable}
-                        onClick={() => void fog.rotateMyFacing({ absoluteDeg: 180 })}
-                      >
-                        S
-                      </button>
-                      <button
-                        type="button"
-                        className="btn btn-ghost btn-xs"
-                        disabled={!isObrAvailable}
-                        onClick={() => void fog.rotateMyFacing({ absoluteDeg: 270 })}
-                      >
-                        W
-                      </button>
-                    </div>
+                    {mySenses.length > 0 && (
+                      <div style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
+                        {mySenses.map((s) => (
+                          <span
+                            key={s.kind}
+                            className="pill-badge"
+                            style={{ color: WEAK_SENSE_META[s.kind].color }}
+                          >
+                            {WEAK_SENSE_META[s.kind].label} {s.rangeFt} ft
+                          </span>
+                        ))}
+                      </div>
+                    )}
+
+                    {!isBlinded && myAngle < 360 && (
+                      <div style={{ marginTop: 4 }}>
+                        <div className="field-label">
+                          <Compass size={11} /> Turn Facing Direction
+                        </div>
+                        <div
+                          className="btn-row"
+                          style={{ flexWrap: "wrap", gap: 5 }}
+                        >
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-xs"
+                            disabled={!isObrAvailable}
+                            onClick={() =>
+                              void fog.rotateMyFacing({
+                                tokenId: tid,
+                                deltaDeg: -45,
+                              })
+                            }
+                          >
+                            <RotateCcw size={11} /> -45°
+                          </button>
+                          <button
+                            type="button"
+                            className="btn btn-secondary btn-xs"
+                            disabled={!isObrAvailable}
+                            onClick={() =>
+                              void fog.rotateMyFacing({
+                                tokenId: tid,
+                                deltaDeg: 45,
+                              })
+                            }
+                          >
+                            <RotateCw size={11} /> +45°
+                          </button>
+                          {(
+                            [
+                              ["N", 0],
+                              ["E", 90],
+                              ["S", 180],
+                              ["W", 270],
+                            ] as const
+                          ).map(([dir, deg]) => (
+                            <button
+                              key={dir}
+                              type="button"
+                              className="btn btn-ghost btn-xs"
+                              disabled={!isObrAvailable}
+                              onClick={() =>
+                                void fog.rotateMyFacing({
+                                  tokenId: tid,
+                                  absoluteDeg: deg,
+                                })
+                              }
+                            >
+                              {dir}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
-                )}
-              </>
+                );
+              })
             ) : (
               <div className="row-sub">
                 Link your character sheet to your map token in the{" "}
-                <strong>Sheet</strong> tab so your directional vision cone
-                attaches to your token.
+                <strong>Sheet</strong> tab so your vision cone &amp; senses
+                attach to your token.
               </div>
             )}
           </div>
         ) : (
           <div className="stack-xs">
+            <div className="alert alert-success" style={{ fontSize: 11.5 }}>
+              <strong>GM View is always 100% clear:</strong> Dynamic fog renders
+              strictly on Players&apos; screens only—never darkening your GM map.
+            </div>
+
             {/* Vision Mode Selector */}
             <div>
               <div className="field-label">Table Vision Mode</div>
@@ -246,7 +342,7 @@ export function FogDrawer({
               </div>
             </div>
 
-            {/* Vision Cone Angle Controls */}
+            {/* Global Default Vision Angle & Range */}
             <div
               style={{
                 borderTop:
@@ -262,7 +358,7 @@ export function FogDrawer({
                 }}
               >
                 <span className="field-label">
-                  Vision Cone Angle (Facing Direction)
+                  Default Vision Cone Angle (All Players)
                 </span>
                 <span className="pill-badge">
                   {config.defaultConeAngleDeg >= 360
@@ -307,7 +403,7 @@ export function FogDrawer({
               <div className="two-col" style={{ marginTop: 6 }}>
                 <div>
                   <label className="field-label" htmlFor="fog-range-ft">
-                    Default Vision Range (ft)
+                    Default Range (ft)
                   </label>
                   <input
                     id="fog-range-ft"
@@ -329,7 +425,7 @@ export function FogDrawer({
                 </div>
                 <div>
                   <label className="field-label" htmlFor="fog-facing-offset">
-                    Token Art Faces
+                    Default Art Faces
                   </label>
                   <select
                     id="fog-facing-offset"
@@ -349,6 +445,360 @@ export function FogDrawer({
                   </select>
                 </div>
               </div>
+            </div>
+
+            {/* Global Default Weak / Imprecise Senses */}
+            <div
+              style={{
+                borderTop:
+                  "1px solid var(--border-subtle, rgba(255,255,255,0.08))",
+                paddingTop: 8,
+              }}
+              className="stack-xs"
+            >
+              <div className="field-label">
+                <Ear size={11} /> Default Weak / Imprecise Senses (360° Mystery Pings)
+              </div>
+              <div className="row-sub">
+                Shows a <strong>?</strong> sensory ring (without revealing identity)
+                when an unseen, non-stealthed creature is nearby—even behind your
+                facing cone. Hearing is halved through walls; Scent is blocked by
+                walls; Tremorsense &amp; Lifesense penetrate walls.
+              </div>
+              <div className="stack-xs">
+                {WEAK_SENSE_KINDS.map((kind) => {
+                  const s = findSense(config.defaultWeakSenses, kind);
+                  const meta = WEAK_SENSE_META[kind];
+                  return (
+                    <div
+                      key={kind}
+                      style={{
+                        display: "grid",
+                        gridTemplateColumns: "1fr 72px",
+                        gap: 6,
+                        alignItems: "center",
+                      }}
+                    >
+                      <label className="checkbox-row">
+                        <input
+                          type="checkbox"
+                          checked={s.enabled}
+                          onChange={(e) =>
+                            fog.setDefaultWeakSense(kind, {
+                              enabled: e.target.checked,
+                            })
+                          }
+                        />
+                        <span style={{ color: s.enabled ? meta.color : undefined }}>
+                          <strong>{meta.label}</strong>{" "}
+                          <span className="row-sub">
+                            ({kind === "hearing"
+                              ? "½ through walls"
+                              : kind === "scent"
+                              ? "open air"
+                              : "through walls"})
+                          </span>
+                        </span>
+                      </label>
+                      <input
+                        type="number"
+                        min={5}
+                        max={120}
+                        step={5}
+                        className="input input-xs"
+                        value={s.rangeFt}
+                        disabled={!s.enabled}
+                        title={`${meta.label} radius in feet`}
+                        onChange={(e) =>
+                          fog.setDefaultWeakSense(kind, {
+                            rangeFt: Math.max(
+                              5,
+                              Math.min(120, Number(e.target.value) || 30)
+                            ),
+                          })
+                        }
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* First-Class Per-Player / Per-Token Individual Vision Settings */}
+            <div
+              style={{
+                borderTop:
+                  "1px solid var(--border-subtle, rgba(255,255,255,0.08))",
+                paddingTop: 8,
+              }}
+              className="stack-xs"
+            >
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "space-between",
+                  alignItems: "center",
+                }}
+              >
+                <span className="field-label">
+                  Per-Player / Per-Token Vision &amp; Senses ({managedTokenIds.length})
+                </span>
+              </div>
+
+              {addableTokens.length > 0 && (
+                <div className="inline-add-row">
+                  <select
+                    className="select"
+                    value={selectedAddTokenId}
+                    onChange={(e) => setSelectedAddTokenId(e.target.value)}
+                  >
+                    <option value="">
+                      + Add any map token (pet, scout, unlinked PC)...
+                    </option>
+                    {addableTokens.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    disabled={!selectedAddTokenId}
+                    onClick={() => {
+                      if (!selectedAddTokenId) return;
+                      const tok = tokenById.get(selectedAddTokenId);
+                      fog.setTokenOverride(selectedAddTokenId, {
+                        label: tok?.name ?? "Token",
+                        enabled: true,
+                      });
+                      setSelectedAddTokenId("");
+                    }}
+                  >
+                    <Plus size={11} /> Add
+                  </button>
+                </div>
+              )}
+
+              {managedTokenIds.length === 0 ? (
+                <div className="row-sub">
+                  Link PCs to map tokens in the <strong>Party</strong> tab or
+                  add any token above to customize each character&apos;s angle,
+                  range, facing, and weak senses individually.
+                </div>
+              ) : (
+                <div className="stack-xs">
+                  {managedTokenIds.map((tid) => {
+                    const sheet = sheetByTokenId.get(tid);
+                    const tok = tokenById.get(tid);
+                    const ov = config.tokenOverrides[tid];
+                    const displayName =
+                      sheet?.name ?? ov?.label ?? tok?.name ?? tid.slice(0, 8);
+                    const isEnabled = ov?.enabled !== false;
+                    const angleVal =
+                      ov?.coneAngleDeg ?? config.defaultConeAngleDeg;
+                    const rangeVal =
+                      ov?.rangeFt ??
+                      inferPf2eVisionRangeFt(sheet, config.defaultRangeFt);
+                    const offsetVal =
+                      ov?.facingOffsetDeg ?? config.defaultFacingOffsetDeg;
+                    const tokenSenses =
+                      ov?.weakSenses ??
+                      inferPf2eWeakSenses(sheet, config.defaultWeakSenses);
+
+                    return (
+                      <div
+                        key={tid}
+                        className="stack-xs"
+                        style={{
+                          padding: 8,
+                          borderRadius: 8,
+                          border:
+                            "1px solid var(--border-subtle, rgba(255,255,255,0.1))",
+                          opacity: isEnabled ? 1 : 0.65,
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: "flex",
+                            justifyContent: "space-between",
+                            alignItems: "center",
+                            gap: 6,
+                          }}
+                        >
+                          <label className="checkbox-row" style={{ margin: 0 }}>
+                            <input
+                              type="checkbox"
+                              checked={isEnabled}
+                              onChange={(e) =>
+                                fog.setTokenOverride(tid, {
+                                  enabled: e.target.checked,
+                                })
+                              }
+                            />
+                            <strong style={{ fontSize: 12 }}>
+                              {displayName}
+                            </strong>
+                            {!isEnabled && (
+                              <span className="pill pill-danger">Blinded</span>
+                            )}
+                          </label>
+                          {!sheet && (
+                            <button
+                              type="button"
+                              className="btn-icon btn-icon-xs"
+                              title="Remove custom token override"
+                              onClick={() => fog.removeTokenOverride(tid)}
+                            >
+                              <Trash2 size={11} />
+                            </button>
+                          )}
+                        </div>
+
+                        <div
+                          style={{
+                            display: "grid",
+                            gridTemplateColumns: "1fr 1fr 1fr",
+                            gap: 6,
+                          }}
+                        >
+                          <div>
+                            <div className="row-sub">Angle (°)</div>
+                            <input
+                              type="number"
+                              min={30}
+                              max={360}
+                              step={10}
+                              className="input input-xs"
+                              value={angleVal}
+                              disabled={!isEnabled}
+                              onChange={(e) =>
+                                fog.setTokenOverride(tid, {
+                                  coneAngleDeg: Math.max(
+                                    30,
+                                    Math.min(360, Number(e.target.value) || 110)
+                                  ),
+                                })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <div className="row-sub">Range (ft)</div>
+                            <input
+                              type="number"
+                              min={5}
+                              max={300}
+                              step={5}
+                              className="input input-xs"
+                              value={rangeVal}
+                              disabled={!isEnabled}
+                              onChange={(e) =>
+                                fog.setTokenOverride(tid, {
+                                  rangeFt: Math.max(
+                                    5,
+                                    Math.min(300, Number(e.target.value) || 60)
+                                  ),
+                                })
+                              }
+                            />
+                          </div>
+                          <div>
+                            <div className="row-sub">Art Faces</div>
+                            <select
+                              className="select"
+                              value={offsetVal}
+                              disabled={!isEnabled}
+                              onChange={(e) =>
+                                fog.setTokenOverride(tid, {
+                                  facingOffsetDeg: Number(e.target.value),
+                                })
+                              }
+                            >
+                              {FACING_OFFSETS.map((o) => (
+                                <option key={o.value} value={o.value}>
+                                  {o.label}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+
+                        {/* Per-Token Weak Senses */}
+                        <div
+                          style={{
+                            display: "flex",
+                            flexWrap: "wrap",
+                            gap: 4,
+                            alignItems: "center",
+                          }}
+                        >
+                          {WEAK_SENSE_KINDS.map((kind) => {
+                            const s = findSense(tokenSenses, kind);
+                            const meta = WEAK_SENSE_META[kind];
+                            return (
+                              <div
+                                key={kind}
+                                style={{
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: 3,
+                                }}
+                              >
+                                <button
+                                  type="button"
+                                  className={`cond-chip ${
+                                    s.enabled ? "cond-chip-active" : ""
+                                  }`}
+                                  style={
+                                    s.enabled
+                                      ? {
+                                          borderColor: meta.color,
+                                          color: meta.color,
+                                        }
+                                      : undefined
+                                  }
+                                  onClick={() =>
+                                    fog.setTokenWeakSense(tid, kind, {
+                                      enabled: !s.enabled,
+                                    })
+                                  }
+                                  title={`Toggle ${meta.label} (${s.rangeFt} ft) for ${displayName}`}
+                                >
+                                  {meta.label}
+                                  {s.enabled ? ` ${s.rangeFt}ft` : ""}
+                                </button>
+                                {s.enabled && (
+                                  <input
+                                    type="number"
+                                    min={5}
+                                    max={120}
+                                    step={5}
+                                    className="input input-xs"
+                                    style={{ width: 46, padding: "2px 4px" }}
+                                    value={s.rangeFt}
+                                    title={`${displayName} ${meta.label} range (ft)`}
+                                    onChange={(e) =>
+                                      fog.setTokenWeakSense(tid, kind, {
+                                        rangeFt: Math.max(
+                                          5,
+                                          Math.min(
+                                            120,
+                                            Number(e.target.value) || 30
+                                          )
+                                        ),
+                                      })
+                                    }
+                                  />
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
 
             {/* 3-State Explored Memory & Live Token LOS Hiding */}
@@ -383,8 +833,8 @@ export function FogDrawer({
                   }
                 />
                 <span>
-                  Hide live enemies outside active sight (show only when in
-                  facing cone &amp; LOS)
+                  Hide live enemies outside active sight (show live token in
+                  cone; mystery ? ping for weak senses)
                 </span>
               </label>
 
@@ -498,11 +948,6 @@ export function FogDrawer({
                         d.blocking ? "btn-secondary" : "btn-primary"
                       }`}
                       onClick={() => void fog.toggleDoor(d.id, !d.blocking)}
-                      title={
-                        d.blocking
-                          ? "Door is CLOSED (blocks sight) — click to Open"
-                          : "Door is OPEN (allows sight) — click to Close"
-                      }
                     >
                       {d.blocking ? (
                         <DoorClosed size={11} />
@@ -515,75 +960,6 @@ export function FogDrawer({
                 </div>
               )}
             </div>
-
-            {/* Per-PC Vision Overrides */}
-            {linkedPcs.length > 0 && (
-              <details className="disclosure">
-                <summary>
-                  Per-Character Vision Overrides ({linkedPcs.length} linked PCs)
-                </summary>
-                <div className="disclosure-body stack-xs">
-                  {linkedPcs.map((pc) => {
-                    const tid = pc.linkedTokenId as string;
-                    const ov = config.tokenOverrides[tid];
-                    const angleVal = ov?.coneAngleDeg ?? config.defaultConeAngleDeg;
-                    const rangeVal = ov?.rangeFt ?? config.defaultRangeFt;
-                    return (
-                      <div
-                        key={pc.characterKey}
-                        style={{
-                          display: "grid",
-                          gridTemplateColumns: "1fr 74px 74px",
-                          gap: 6,
-                          alignItems: "center",
-                        }}
-                      >
-                        <span className="row-title" style={{ fontSize: 12 }}>
-                          {pc.name}
-                        </span>
-                        <input
-                          type="number"
-                          min={30}
-                          max={360}
-                          step={10}
-                          className="input input-xs"
-                          value={angleVal}
-                          title="Cone angle in degrees (360 = full)"
-                          onChange={(e) =>
-                            fog.setTokenOverride(tid, {
-                              coneAngleDeg: Math.max(
-                                30,
-                                Math.min(360, Number(e.target.value) || 110)
-                              ),
-                            })
-                          }
-                        />
-                        <input
-                          type="number"
-                          min={10}
-                          max={300}
-                          step={5}
-                          className="input input-xs"
-                          value={rangeVal}
-                          title="Vision range in feet"
-                          onChange={(e) =>
-                            fog.setTokenOverride(tid, {
-                              rangeFt: Math.max(
-                                10,
-                                Math.min(300, Number(e.target.value) || 60)
-                              ),
-                            })
-                          }
-                        />
-                      </div>
-                    );
-                  })}
-                  <div className="row-sub">
-                    Columns: Character · Angle (°) · Range (ft)
-                  </div>
-                </div>
-              </details>
-            )}
 
             {notice && <div className="alert alert-success">{notice}</div>}
           </div>

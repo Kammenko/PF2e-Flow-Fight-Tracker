@@ -1,7 +1,8 @@
 import OBR, {
   buildImage,
-  buildLight,
   buildPath,
+  buildShape,
+  buildText,
   buildWall,
   Command,
   isImage,
@@ -11,20 +12,24 @@ import OBR, {
   type Wall,
 } from "@owlbear-rodeo/sdk";
 import { EXTENSION_ID, ICON_URL } from "../../core/constants";
-import type {
-  FogDoorInfo,
-  FogGlobalConfig,
-  FogHiddenTokenInfo,
-  FogPoint,
-  FogViewer,
-  FogWallSegment,
+import {
+  WEAK_SENSE_META,
+  type FogDoorInfo,
+  type FogGlobalConfig,
+  type FogHiddenTokenInfo,
+  type FogPoint,
+  type FogViewer,
+  type FogWallSegment,
 } from "./types";
 import {
   computeExploredOnlyCells,
+  computeUnexploredCellRuns,
   computeVisibleGridCells,
+  detectWeakSensePings,
   filterVisibleHiddenTokens,
-  parseGridCellKey,
+  mergeGridCellsToHorizontalRuns,
   wallPointsToWorldSegments,
+  type HorizontalCellRun,
 } from "./visibilityMath";
 
 const FOG_LOCAL_META_KEY = `${EXTENSION_ID}/fog-local-item`;
@@ -71,7 +76,6 @@ export function loadExploredCells(scopeKey: string): Set<string> {
 
 export function saveExploredCells(scopeKey: string, cells: Set<string>): void {
   try {
-    // Cap at 12,000 cells to stay fast & lightweight in localStorage
     const arr = Array.from(cells);
     const trimmed = arr.length > 12000 ? arr.slice(arr.length - 12000) : arr;
     localStorage.setItem(
@@ -158,7 +162,9 @@ export async function deleteAllManagedWalls(): Promise<number> {
   const walls = await OBR.scene.items.getItems(
     (item) =>
       isWall(item) &&
-      Boolean(item.metadata?.[FOG_WALL_META_KEY] || item.metadata?.[FOG_DOOR_META_KEY])
+      Boolean(
+        item.metadata?.[FOG_WALL_META_KEY] || item.metadata?.[FOG_DOOR_META_KEY]
+      )
   );
   if (walls.length > 0) {
     await OBR.scene.items.deleteItems(walls.map((w) => w.id));
@@ -167,25 +173,21 @@ export async function deleteAllManagedWalls(): Promise<number> {
 }
 
 /**
- * Sets OBR's native scene Fog fill cleanly (GM only).
- * - `reveal_all` or `off` -> `setFilled(false)` so everyone sees the map freely.
- * - `directional_*` -> `setFilled(true)` with deep black fog so unexplored tiles are pitch black.
+ * Ensures OBR's shared scene fog fill stays OFF so the GM/Admin NEVER sees
+ * a darkened/fogged map. All dynamic fog renders strictly in each player's
+ * local `OBR.scene.local`!
  */
-export async function syncObrSceneFogFill(
-  mode: FogGlobalConfig["mode"]
-): Promise<void> {
+export async function ensureSharedSceneFogClearForGm(): Promise<void> {
   if (!OBR.isAvailable || !OBR.isReady) return;
   const ready = await OBR.scene.isReady();
   if (!ready) return;
   try {
-    if (mode === "directional_individual" || mode === "directional_shared") {
-      await OBR.scene.fog.setColor("#05060a");
-      await OBR.scene.fog.setFilled(true);
-    } else {
+    const filled = await OBR.scene.fog.getFilled();
+    if (filled) {
       await OBR.scene.fog.setFilled(false);
     }
   } catch (err) {
-    console.warn("[PF2e Flow] Unable to update OBR scene fog fill:", err);
+    console.warn("[PF2e Flow] Unable to clear shared OBR scene fog fill:", err);
   }
 }
 
@@ -228,7 +230,7 @@ export async function applyGmEnemyTokenVisibilityForFog(params: {
 
 /**
  * Reads GM's hidden non-party CHARACTER tokens to broadcast lightweight live
- * positions for player local line-of-sight token mirroring.
+ * positions for player local line-of-sight token mirroring & weak-sense pings.
  */
 export async function collectGmHiddenTokensForBroadcast(params: {
   partyTokenIds: Set<string>;
@@ -246,11 +248,9 @@ export async function collectGmHiddenTokensForBroadcast(params: {
   for (const item of chars) {
     if (!isImage(item)) continue;
     if (params.partyTokenIds.has(item.id)) continue;
-    // Only broadcast tokens that are currently hidden on the shared scene
     if (item.visible) continue;
 
     const url = item.image?.url;
-    // Skip huge inline data URIs to stay super lightweight over OBR.broadcast
     const safeUrl = url && url.length < 32_000 ? url : undefined;
     const widthSquares = Math.max(
       1,
@@ -290,8 +290,8 @@ export async function collectGmHiddenTokensForBroadcast(params: {
 }
 
 /**
- * Rotates a player's token by `deltaDeg` (or sets an absolute angle) so they
- * can easily steer their directional facing cone!
+ * Rotates a token by `deltaDeg` or sets an absolute angle so players can easily
+ * steer their directional facing cone.
  */
 export async function rotateTokenFacing(
   tokenId: string,
@@ -312,17 +312,17 @@ export async function rotateTokenFacing(
   });
 }
 
-function buildGridCellsPathCommands(cells: Set<string>, dpi: number): PathCommand[] {
+function buildRunsPathCommands(
+  runs: HorizontalCellRun[],
+  dpi: number,
+  pad = 1
+): PathCommand[] {
   const commands: PathCommand[] = [];
-  // Tiny 1px overlap avoids hairline seams between adjacent squares on zoomed canvas
-  const pad = 1;
-  for (const key of cells) {
-    const parsed = parseGridCellKey(key);
-    if (!parsed) continue;
-    const x0 = parsed.gx * dpi - pad;
-    const y0 = parsed.gy * dpi - pad;
-    const x1 = (parsed.gx + 1) * dpi + pad;
-    const y1 = (parsed.gy + 1) * dpi + pad;
+  for (const run of runs) {
+    const x0 = run.gx * dpi - pad;
+    const y0 = run.gy * dpi - pad;
+    const x1 = (run.gx + run.widthCells) * dpi + pad;
+    const y1 = (run.gy + 1) * dpi + pad;
     commands.push(
       [Command.MOVE, x0, y0],
       [Command.LINE, x1, y0],
@@ -332,6 +332,65 @@ function buildGridCellsPathCommands(cells: Set<string>, dpi: number): PathComman
     );
   }
   return commands;
+}
+
+function appendRectCommand(
+  commands: PathCommand[],
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number
+): void {
+  commands.push(
+    [Command.MOVE, x0, y0],
+    [Command.LINE, x1, y0],
+    [Command.LINE, x1, y1],
+    [Command.LINE, x0, y1],
+    [Command.CLOSE]
+  );
+}
+
+async function resolveSceneMapGridBounds(
+  dpi: number,
+  viewers: FogViewer[]
+): Promise<{ minGx: number; maxGx: number; minGy: number; maxGy: number }> {
+  try {
+    const mapItems = await OBR.scene.items.getItems(
+      (item) => item.layer === "MAP"
+    );
+    if (mapItems.length > 0) {
+      const box = await OBR.scene.items.getItemBounds(mapItems.map((m) => m.id));
+      let minGx = Math.floor(box.min.x / dpi) - 2;
+      let maxGx = Math.ceil(box.max.x / dpi) + 2;
+      let minGy = Math.floor(box.min.y / dpi) - 2;
+      let maxGy = Math.ceil(box.max.y / dpi) + 2;
+
+      // Clamp to a sane maximum window (120x120 cells around center) for 60fps safety
+      if (maxGx - minGx > 120) {
+        const cx = Math.round((minGx + maxGx) / 2);
+        minGx = cx - 60;
+        maxGx = cx + 60;
+      }
+      if (maxGy - minGy > 120) {
+        const cy = Math.round((minGy + maxGy) / 2);
+        minGy = cy - 60;
+        maxGy = cy + 60;
+      }
+      return { minGx, maxGx, minGy, maxGy };
+    }
+  } catch {
+    // Fallback below
+  }
+
+  const anchor = viewers[0]?.position ?? { x: 0, y: 0 };
+  const cx = Math.floor(anchor.x / dpi);
+  const cy = Math.floor(anchor.y / dpi);
+  return {
+    minGx: cx - 35,
+    maxGx: cx + 35,
+    minGy: cy - 35,
+    maxGy: cy + 35,
+  };
 }
 
 function buildFallbackTokenSvg(name: string): string {
@@ -391,7 +450,7 @@ async function drainFogRenderQueue(): Promise<void> {
 
       const { isGm, config, viewers, walls, hiddenTokens, exploredScopeKey } = job;
 
-      // GM always sees the whole map unobstructed; Players see full map on off / reveal_all
+      // GM / Admin ALWAYS has a 100% clear, unobstructed map — NEVER render fog on GM!
       if (isGm || config.mode === "off" || config.mode === "reveal_all") {
         if (lastFogSignature !== "CLEAR") {
           await deleteAllLocalFogItems();
@@ -401,6 +460,7 @@ async function drainFogRenderQueue(): Promise<void> {
       }
 
       const dpi = await OBR.scene.grid.getDpi();
+      const mapBounds = await resolveSceneMapGridBounds(dpi, viewers);
 
       // 1. Compute active visible grid cells & update persistent explored memory
       const visibleCells = computeVisibleGridCells({ viewers, walls, dpi });
@@ -435,12 +495,25 @@ async function drainFogRenderQueue(): Promise<void> {
             dpi,
           })
         : [];
+      const visibleEnemyIds = new Set(visibleEnemyTokens.map((t) => t.tokenId));
+
+      // 3. Compute weak/imprecise sense pings (Hearing, Scent, Tremorsense, Lifesense)
+      const weakPings = config.hideOutOfSightTokens
+        ? detectWeakSensePings({
+            mode: config.mode,
+            hiddenTokens,
+            visibleTokenIds: visibleEnemyIds,
+            viewers,
+            walls,
+            dpi,
+          })
+        : [];
 
       const sig = [
         config.mode,
         config.rememberExplored ? 1 : 0,
         config.exploredShroudOpacity.toFixed(2),
-        config.softEdgeDeg,
+        `${mapBounds.minGx},${mapBounds.maxGx},${mapBounds.minGy},${mapBounds.maxGy}`,
         viewers
           .map(
             (v) =>
@@ -451,6 +524,7 @@ async function drainFogRenderQueue(): Promise<void> {
               )}`
           )
           .join("|"),
+        `V:${visibleCells.size}`,
         `E:${exploredCells.size}`,
         `EO:${exploredOnlyCells.size}`,
         visibleEnemyTokens
@@ -461,6 +535,14 @@ async function drainFogRenderQueue(): Promise<void> {
               )}:${Math.round(t.rotation)}`
           )
           .join("|"),
+        weakPings
+          .map(
+            (p) =>
+              `${p.tokenId}:${p.senseKind}:${Math.round(p.position.x)},${Math.round(
+                p.position.y
+              )}`
+          )
+          .join("|"),
       ].join("#");
 
       if (sig === lastFogSignature) continue;
@@ -468,51 +550,47 @@ async function drainFogRenderQueue(): Promise<void> {
       const meta = { [FOG_LOCAL_META_KEY]: true };
       const itemsToAdd: Item[] = [];
 
-      // A. Native GPU Directional Vision Cones (`buildLight` on `FOG` layer)
-      for (const viewer of viewers) {
-        const inner = Math.max(10, Math.min(360, viewer.coneAngleDeg));
-        const outer =
-          inner >= 359
-            ? 360
-            : Math.min(360, inner + Math.max(0, config.softEdgeDeg));
-        // OBR Light rotation: 0 deg points right (+X), matching our screen facingDeg!
-        const light = buildLight()
-          .position({ x: viewer.position.x, y: viewer.position.y })
-          .rotation(viewer.facingDeg)
-          .attenuationRadius(viewer.rangePx)
-          .sourceRadius(Math.max(16, Math.round(dpi * 0.25)))
-          .innerAngle(inner)
-          .outerAngle(outer)
-          .falloff(0.85)
-          .lightType("PRIMARY")
+      // A. Purely Local Pitch-Black Unexplored Fog (on FOG layer, ONLY on player clients!)
+      const unexploredRuns = computeUnexploredCellRuns({
+        bounds: mapBounds,
+        visibleCells,
+        exploredCells,
+      });
+      const fogCmds = buildRunsPathCommands(unexploredRuns, dpi, 1);
+
+      // Add 4 outer void black borders around the map bounds so players cannot peek outside
+      const minX = mapBounds.minGx * dpi;
+      const maxX = (mapBounds.maxGx + 1) * dpi;
+      const minY = mapBounds.minGy * dpi;
+      const maxY = (mapBounds.maxGy + 1) * dpi;
+      const padOuter = dpi * 120;
+      appendRectCommand(fogCmds, minX - padOuter, minY - padOuter, maxX + padOuter, minY);
+      appendRectCommand(fogCmds, minX - padOuter, maxY, maxX + padOuter, maxY + padOuter);
+      appendRectCommand(fogCmds, minX - padOuter, minY, minX, maxY);
+      appendRectCommand(fogCmds, maxX, minY, maxX + padOuter, maxY);
+
+      if (fogCmds.length > 0) {
+        const blackFog = buildPath()
+          .commands(fogCmds)
+          .fillColor("#040509")
+          .fillOpacity(1)
+          .strokeOpacity(0)
           .layer("FOG")
           .disableHit(true)
           .locked(true)
           .metadata(meta)
           .build();
-        itemsToAdd.push(light);
+        itemsToAdd.push(blackFog);
       }
 
-      // B. Explored Static Map Cutout (reveals MAP structures from pitch-black FOG)
+      // B. Explored-Only Dim Static Map Shroud (shows MAP structures dimly, hides live monsters!)
       if (config.rememberExplored && exploredOnlyCells.size > 0) {
-        const cutoutCmds = buildGridCellsPathCommands(exploredOnlyCells, dpi);
-        if (cutoutCmds.length > 0) {
-          const exploredCutout = buildPath()
-            .commands(cutoutCmds)
-            .fillColor("#000000")
-            .fillOpacity(1)
-            .strokeOpacity(0)
-            .layer("FOG")
-            .disableHit(true)
-            .locked(true)
-            .metadata(meta)
-            .build();
-          itemsToAdd.push(exploredCutout);
-
-          // C. Dim Shroud over explored-but-not-currently-seen areas (MAP visible dimly!)
+        const exploredRuns = mergeGridCellsToHorizontalRuns(exploredOnlyCells);
+        const shroudCmds = buildRunsPathCommands(exploredRuns, dpi, 1);
+        if (shroudCmds.length > 0) {
           const dimShroud = buildPath()
-            .commands(cutoutCmds)
-            .fillColor("#06080f")
+            .commands(shroudCmds)
+            .fillColor("#060810")
             .fillOpacity(
               Math.max(0.25, Math.min(0.88, config.exploredShroudOpacity))
             )
@@ -526,7 +604,7 @@ async function drainFogRenderQueue(): Promise<void> {
         }
       }
 
-      // D. Local Live Enemy Token Mirrors (ONLY for enemies currently inside active sight!)
+      // C. Local Live Enemy Token Mirrors (ONLY for enemies currently inside active directional sight!)
       for (const tok of visibleEnemyTokens) {
         const imgUrl =
           tok.tokenSnapshot?.imageUrl || buildFallbackTokenSvg(tok.name);
@@ -557,6 +635,61 @@ async function drainFogRenderQueue(): Promise<void> {
           .metadata(meta)
           .build();
         itemsToAdd.push(mirror);
+      }
+
+      // D. Weak / Imprecise Sense Mystery Pings (Hearing, Scent, Tremorsense, Lifesense)
+      // Rendered on POINTER layer (above FOG!) without revealing the monster's real identity!
+      for (const ping of weakPings) {
+        const senseMeta = WEAK_SENSE_META[ping.senseKind];
+        const outerRing = buildShape()
+          .shapeType("CIRCLE")
+          .width(dpi * 0.88)
+          .height(dpi * 0.88)
+          .position({ x: ping.position.x, y: ping.position.y })
+          .fillColor(senseMeta.color)
+          .fillOpacity(ping.muffled ? 0.1 : 0.18)
+          .strokeColor(senseMeta.color)
+          .strokeWidth(3.5)
+          .strokeOpacity(ping.muffled ? 0.6 : 0.92)
+          .strokeDash([8, 6])
+          .layer("POINTER")
+          .disableHit(true)
+          .locked(true)
+          .metadata(meta)
+          .build();
+
+        const innerCore = buildShape()
+          .shapeType("CIRCLE")
+          .width(dpi * 0.36)
+          .height(dpi * 0.36)
+          .position({ x: ping.position.x, y: ping.position.y })
+          .fillColor(senseMeta.color)
+          .fillOpacity(ping.muffled ? 0.32 : 0.5)
+          .strokeOpacity(0)
+          .layer("POINTER")
+          .disableHit(true)
+          .locked(true)
+          .metadata(meta)
+          .build();
+
+        const label = buildText()
+          .plainText(ping.label)
+          .fontSize(12)
+          .fontWeight(800)
+          .fillColor(senseMeta.color)
+          .strokeColor("#08090e")
+          .strokeWidth(3)
+          .position({
+            x: ping.position.x - dpi * 0.42,
+            y: ping.position.y + dpi * 0.46,
+          })
+          .layer("POINTER")
+          .disableHit(true)
+          .locked(true)
+          .metadata(meta)
+          .build();
+
+        itemsToAdd.push(outerRing, innerCore, label);
       }
 
       await deleteAllLocalFogItems();
@@ -593,11 +726,6 @@ async function clearWallPreview(): Promise<void> {
   }
 }
 
-/**
- * Activates a 1-click multi-point wall or door drawing tool in Owlbear Rodeo.
- * Click points on the map; click near the last point (or click "Finish" / press Esc)
- * to commit a real OBR `WALL` item that blocks GPU lights AND 2D raycasts!
- */
 export async function startWallDrawTool(params: {
   isDoor: boolean;
   doorIndex?: number;
@@ -676,7 +804,6 @@ export async function startWallDrawTool(params: {
     cursors: [{ cursor: "crosshair" }],
     onToolClick: async (_ctx, event) => {
       const pt = event.pointerPosition;
-      // Clicking close to the previous point finishes the polyline cleanly
       if (points.length >= 2) {
         const last = points[points.length - 1];
         const d = Math.hypot(pt.x - last.x, pt.y - last.y);
@@ -686,7 +813,6 @@ export async function startWallDrawTool(params: {
         }
       }
       points.push({ x: pt.x, y: pt.y });
-      // Doors are single 2-point segments so they commit immediately on 2nd click!
       if (params.isDoor && points.length >= 2) {
         await commitWall();
         cleanup();

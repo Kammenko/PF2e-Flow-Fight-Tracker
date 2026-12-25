@@ -3250,6 +3250,7 @@ export function App() {
           isObrAvailable={obr.isObrAvailable}
           characters={characters}
           playerOwnedSheets={visiblePlayerSheets}
+          sceneTokens={isGm ? obr.gmSceneTokens : obr.sceneTokens}
           onClose={() => setFogOpen(false)}
         />
       )}

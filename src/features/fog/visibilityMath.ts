@@ -1,10 +1,13 @@
 import type { CharacterSheet } from "../../core/types";
-import type {
-  FogGlobalConfig,
-  FogHiddenTokenInfo,
-  FogPoint,
-  FogViewer,
-  FogWallSegment,
+import {
+  WEAK_SENSE_META,
+  type DetectedWeakSensePing,
+  type FogGlobalConfig,
+  type FogHiddenTokenInfo,
+  type FogPoint,
+  type FogViewer,
+  type FogWallSegment,
+  type WeakSenseEntry,
 } from "./types.ts";
 
 /** Normalizes any degree value into [0, 360). */
@@ -36,7 +39,6 @@ export function segmentsIntersect(
   d: FogPoint
 ): boolean {
   const eps = 1e-6;
-  // Fast bounding-box rejection
   if (
     Math.max(a.x, b.x) < Math.min(c.x, d.x) - eps ||
     Math.max(c.x, d.x) < Math.min(a.x, b.x) - eps ||
@@ -51,7 +53,6 @@ export function segmentsIntersect(
   const o3 = orient2d(c, d, a);
   const o4 = orient2d(c, d, b);
 
-  // Proper crossing
   if (
     ((o1 > eps && o2 < -eps) || (o1 < -eps && o2 > eps)) &&
     ((o3 > eps && o4 < -eps) || (o3 < -eps && o4 > eps))
@@ -59,7 +60,6 @@ export function segmentsIntersect(
     return true;
   }
 
-  // Segment endpoint lying strictly inside the other segment
   const onSegment = (p: FogPoint, q: FogPoint, r: FogPoint) =>
     r.x >= Math.min(p.x, q.x) - eps &&
     r.x <= Math.max(p.x, q.x) + eps &&
@@ -95,9 +95,6 @@ export function hasLineOfSight(
 /**
  * Tests whether `target` is inside a viewer's range, directional facing cone,
  * and unblocked by walls.
- * - `coneAngleDeg >= 360` checks full 360-degree vision.
- * - `coneAngleDeg < 360` checks `|shortestAngleDiff(facingDeg, angleToTarget)| <= coneAngleDeg / 2`.
- * - A tiny close-proximity personal space (`personalSpacePx`) lets a viewer see their own tile cleanly.
  */
 export function isPointInVisionCone(params: {
   viewer: FogViewer;
@@ -147,8 +144,6 @@ export function parseGridCellKey(key: string): { gx: number; gy: number } | null
 /**
  * Samples grid squares around all active viewers and returns the set of
  * currently visible grid cell keys (`"gx,gy"`).
- * Uses a multi-point check (center + slight offsets) only when needed, keeping
- * wall occlusion crisp and fast even on 200x200 maps.
  */
 export function computeVisibleGridCells(params: {
   viewers: FogViewer[];
@@ -215,13 +210,92 @@ export function computeExploredOnlyCells(
   return exploredOnly;
 }
 
+export interface HorizontalCellRun {
+  gx: number;
+  gy: number;
+  widthCells: number;
+}
+
+/**
+ * Run-length merges adjacent horizontal grid cells into minimal disjoint
+ * rectangles so an entire 50x50 dungeon map renders in ONE super-fast path
+ * with zero overlapping-hole artifacts!
+ */
+export function mergeGridCellsToHorizontalRuns(
+  cells: Set<string>
+): HorizontalCellRun[] {
+  const rows = new Map<number, number[]>();
+  for (const key of cells) {
+    const parsed = parseGridCellKey(key);
+    if (!parsed) continue;
+    let list = rows.get(parsed.gy);
+    if (!list) {
+      list = [];
+      rows.set(parsed.gy, list);
+    }
+    list.push(parsed.gx);
+  }
+
+  const runs: HorizontalCellRun[] = [];
+  const sortedYs = Array.from(rows.keys()).sort((a, b) => a - b);
+  for (const gy of sortedYs) {
+    const xs = rows.get(gy)!.sort((a, b) => a - b);
+    if (xs.length === 0) continue;
+    let start = xs[0];
+    let prev = xs[0];
+    for (let i = 1; i < xs.length; i++) {
+      if (xs[i] === prev + 1) {
+        prev = xs[i];
+      } else {
+        runs.push({ gx: start, gy, widthCells: prev - start + 1 });
+        start = xs[i];
+        prev = xs[i];
+      }
+    }
+    runs.push({ gx: start, gy, widthCells: prev - start + 1 });
+  }
+  return runs;
+}
+
+/**
+ * Computes mutually disjoint unexplored grid runs within `[minGx..maxGx, minGy..maxGy]`
+ * for purely local player pitch-black fog (so the GM's shared scene fog stays OFF!).
+ */
+export function computeUnexploredCellRuns(params: {
+  bounds: { minGx: number; maxGx: number; minGy: number; maxGy: number };
+  visibleCells: Set<string>;
+  exploredCells: Set<string>;
+}): HorizontalCellRun[] {
+  const { bounds, visibleCells, exploredCells } = params;
+  const runs: HorizontalCellRun[] = [];
+
+  for (let gy = bounds.minGy; gy <= bounds.maxGy; gy++) {
+    let runStart: number | null = null;
+    for (let gx = bounds.minGx; gx <= bounds.maxGx; gx++) {
+      const k = gridCellKey(gx, gy);
+      const revealed = visibleCells.has(k) || exploredCells.has(k);
+      if (!revealed) {
+        if (runStart === null) runStart = gx;
+      } else if (runStart !== null) {
+        runs.push({ gx: runStart, gy, widthCells: gx - runStart });
+        runStart = null;
+      }
+    }
+    if (runStart !== null) {
+      runs.push({
+        gx: runStart,
+        gy,
+        widthCells: bounds.maxGx - runStart + 1,
+      });
+    }
+  }
+
+  return runs;
+}
+
 /**
  * Determines which GM-hidden tokens should be shown as live local mirrors on a
  * player's map right now.
- * - Stealthed creatures (`isStealthed: true`) are NEVER revealed automatically.
- * - In `reveal_all`, all non-stealthed tokens are visible.
- * - In directional modes, a token is visible ONLY if at least one active viewer
- *   has unobstructed directional line-of-sight to it right now!
  */
 export function filterVisibleHiddenTokens(params: {
   mode: FogGlobalConfig["mode"];
@@ -253,6 +327,105 @@ export function filterVisibleHiddenTokens(params: {
     }
   }
   return result;
+}
+
+/**
+ * Detects unseen, non-stealthed enemies via PF2e weak / imprecise senses
+ * (Hearing, Scent, Tremorsense, Lifesense):
+ * - Works in 360° around the viewer (even behind their facing cone!).
+ * - Skips enemies already visually observed (`visibleTokenIds`).
+ * - Skips stealthed/undetected enemies (`isStealthed: true`).
+ * - Wall behavior:
+ *   - `hearing` with `throughWalls: true`: detects through walls at HALF range (muffled!).
+ *   - `tremorsense` / `lifesense` with `throughWalls: true`: full range through walls.
+ *   - `scent` (or any sense with `throughWalls: false`): requires unobstructed LOS,
+ *     still detects behind the viewer's back in open rooms/corridors.
+ */
+export function detectWeakSensePings(params: {
+  mode: FogGlobalConfig["mode"];
+  hiddenTokens: FogHiddenTokenInfo[];
+  visibleTokenIds: Set<string>;
+  viewers: FogViewer[];
+  walls: FogWallSegment[];
+  dpi: number;
+}): DetectedWeakSensePing[] {
+  const { mode, hiddenTokens, visibleTokenIds, viewers, walls, dpi } = params;
+  if (mode === "off" || mode === "reveal_all" || dpi <= 0 || viewers.length === 0) {
+    return [];
+  }
+
+  const pings: DetectedWeakSensePing[] = [];
+
+  for (const tok of hiddenTokens) {
+    if (tok.isStealthed) continue;
+    if (visibleTokenIds.has(tok.tokenId)) continue;
+
+    let bestPing: { ping: DetectedWeakSensePing; distSq: number } | null = null;
+
+    for (const viewer of viewers) {
+      const senses = viewer.weakSenses ?? [];
+      if (senses.length === 0) continue;
+
+      const dx = tok.position.x - viewer.position.x;
+      const dy = tok.position.y - viewer.position.y;
+      const distSq = dx * dx + dy * dy;
+      let losChecked: boolean | null = null;
+      const checkLos = () => {
+        if (losChecked === null) {
+          losChecked = hasLineOfSight(viewer.position, tok.position, walls);
+        }
+        return losChecked;
+      };
+
+      for (const sense of senses) {
+        if (!sense.enabled || sense.rangeFt <= 0) continue;
+        const baseRangePx = (sense.rangeFt / 5) * dpi;
+        if (distSq > baseRangePx * baseRangePx) continue;
+
+        const clearLos = checkLos();
+        let detected = false;
+        let muffled = false;
+
+        if (clearLos) {
+          detected = true;
+        } else if (sense.throughWalls) {
+          if (sense.kind === "hearing") {
+            // Hearing through solid walls works at half range (muffled sound)
+            const muffledPx = baseRangePx * 0.5;
+            if (distSq <= muffledPx * muffledPx) {
+              detected = true;
+              muffled = true;
+            }
+          } else {
+            // Tremorsense & Lifesense penetrate walls at full range
+            detected = true;
+          }
+        }
+
+        if (detected) {
+          if (!bestPing || distSq < bestPing.distSq) {
+            const meta = WEAK_SENSE_META[sense.kind];
+            bestPing = {
+              distSq,
+              ping: {
+                tokenId: tok.tokenId,
+                position: { x: tok.position.x, y: tok.position.y },
+                senseKind: sense.kind,
+                label: muffled ? `${meta.pingText} (muffled)` : meta.pingText,
+                muffled,
+              },
+            };
+          }
+        }
+      }
+    }
+
+    if (bestPing) {
+      pings.push(bestPing.ping);
+    }
+  }
+
+  return pings;
 }
 
 /**
@@ -337,4 +510,53 @@ export function inferPf2eVisionRangeFt(
     return Math.max(fallbackRangeFt, 45);
   }
   return fallbackRangeFt;
+}
+
+/**
+ * Auto-detects PF2e imprecise/weak senses (Scent, Tremorsense, Lifesense) from
+ * a character's feats/ancestry on top of the global default weak senses.
+ */
+export function inferPf2eWeakSenses(
+  sheet: Pick<CharacterSheet, "ancestry" | "combatFeats"> | null | undefined,
+  defaults: WeakSenseEntry[]
+): WeakSenseEntry[] {
+  const cloned = defaults.map((s) => ({ ...s }));
+  if (!sheet) return cloned;
+  const featText = (sheet.combatFeats?.featNames ?? []).join(" ").toLowerCase();
+  const ancestry = (sheet.ancestry ?? "").toLowerCase();
+
+  const enableSense = (kind: WeakSenseEntry["kind"], rangeFt = 30) => {
+    const existing = cloned.find((s) => s.kind === kind);
+    if (existing) {
+      existing.enabled = true;
+      existing.rangeFt = Math.max(existing.rangeFt, rangeFt);
+    } else {
+      cloned.push({
+        kind,
+        rangeFt,
+        throughWalls: WEAK_SENSE_META[kind].defaultThroughWalls,
+        enabled: true,
+      });
+    }
+  };
+
+  if (
+    featText.includes("scent") ||
+    ancestry.includes("gnoll") ||
+    ancestry.includes("kholo") ||
+    ancestry.includes("shoony") ||
+    ancestry.includes("kitsune") ||
+    ancestry.includes("catfolk") ||
+    ancestry.includes("ratfolk") ||
+    ancestry.includes("ysoki")
+  ) {
+    enableSense("scent", 30);
+  }
+  if (featText.includes("tremorsense")) {
+    enableSense("tremorsense", 30);
+  }
+  if (featText.includes("lifesense")) {
+    enableSense("lifesense", 30);
+  }
+  return cloned;
 }

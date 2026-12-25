@@ -2,18 +2,23 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import {
   computeExploredOnlyCells,
+  computeUnexploredCellRuns,
   computeVisibleGridCells,
+  detectWeakSensePings,
   filterVisibleHiddenTokens,
   hasLineOfSight,
   inferPf2eVisionRangeFt,
+  inferPf2eWeakSenses,
   isPointInVisionCone,
+  mergeGridCellsToHorizontalRuns,
   shortestAngleDiffDeg,
   wallPointsToWorldSegments,
 } from "../src/features/fog/visibilityMath.ts";
-import type {
-  FogHiddenTokenInfo,
-  FogViewer,
-  FogWallSegment,
+import {
+  DEFAULT_WEAK_SENSES,
+  type FogHiddenTokenInfo,
+  type FogViewer,
+  type FogWallSegment,
 } from "../src/features/fog/types.ts";
 
 describe("Directional Vision Cone & 2D Wall Raycasting", () => {
@@ -234,5 +239,199 @@ describe("3-State Fog of War (Unexplored / Explored Static Map / Live Hidden Tok
       inferPf2eVisionRangeFt({ ancestry: "Human", combatFeats: { featNames: [] } }, 30),
       30
     );
+  });
+
+  it("merges adjacent grid cells into disjoint horizontal runs for local-only player fog", () => {
+    const runs = mergeGridCellsToHorizontalRuns(
+      new Set(["0,0", "1,0", "2,0", "5,0", "0,1", "1,1"])
+    );
+    assert.deepEqual(runs, [
+      { gx: 0, gy: 0, widthCells: 3 },
+      { gx: 5, gy: 0, widthCells: 1 },
+      { gx: 0, gy: 1, widthCells: 2 },
+    ]);
+
+    const unexplored = computeUnexploredCellRuns({
+      bounds: { minGx: 0, maxGx: 3, minGy: 0, maxGy: 0 },
+      visibleCells: new Set(["1,0"]),
+      exploredCells: new Set(["2,0"]),
+    });
+    assert.deepEqual(unexplored, [
+      { gx: 0, gy: 0, widthCells: 1 },
+      { gx: 3, gy: 0, widthCells: 1 },
+    ]);
+  });
+});
+
+describe("Weak / Imprecise Senses (Hearing, Scent, Tremorsense)", () => {
+  const dpi = 100; // 100 px = 5 ft -> 30 ft = 600 px, muffled half-range = 300 px
+
+  it("detects unseen enemies behind the player via Hearing & Scent without revealing stealthed or visible ones", () => {
+    const viewer: FogViewer = {
+      tokenId: "pc-1",
+      position: { x: 0, y: 0 },
+      facingDeg: 0, // facing East
+      coneAngleDeg: 90,
+      rangePx: 600,
+      weakSenses: [
+        { kind: "hearing", rangeFt: 30, throughWalls: true, enabled: true },
+        { kind: "scent", rangeFt: 30, throughWalls: false, enabled: true },
+      ],
+    };
+
+    const hiddenTokens: FogHiddenTokenInfo[] = [
+      // Behind player (West, 200 px = 10 ft) -> detected!
+      {
+        tokenId: "gob-behind",
+        name: "Sneaky Goblin",
+        position: { x: -200, y: 0 },
+        rotation: 0,
+        scale: { x: 1, y: 1 },
+        isStealthed: false,
+      },
+      // Already seen in front -> skipped by weak senses (live token already shown)
+      {
+        tokenId: "gob-front",
+        name: "Visible Goblin",
+        position: { x: 200, y: 0 },
+        rotation: 0,
+        scale: { x: 1, y: 1 },
+        isStealthed: false,
+      },
+      // Stealthed creature right behind -> never leaks!
+      {
+        tokenId: "rogue-stealth",
+        name: "Stealthed Rogue",
+        position: { x: -100, y: 0 },
+        rotation: 0,
+        scale: { x: 1, y: 1 },
+        isStealthed: true,
+      },
+    ];
+
+    const pings = detectWeakSensePings({
+      mode: "directional_individual",
+      hiddenTokens,
+      visibleTokenIds: new Set(["gob-front"]),
+      viewers: [viewer],
+      walls: [],
+      dpi,
+    });
+
+    assert.equal(pings.length, 1);
+    assert.equal(pings[0].tokenId, "gob-behind");
+    assert.equal(pings[0].muffled, false);
+  });
+
+  it("halves Hearing range through walls (muffled), blocks Scent with walls, and lets Tremorsense penetrate walls", () => {
+    const wall: FogWallSegment = {
+      wallId: "w-1",
+      a: { x: -100, y: -300 },
+      b: { x: -100, y: 300 },
+      blocking: true,
+    };
+
+    const enemyCloseBehindWall: FogHiddenTokenInfo = {
+      tokenId: "e-close",
+      name: "Close Orc",
+      position: { x: -250, y: 0 }, // 12.5 ft (inside 15 ft half-hearing range)
+      rotation: 0,
+      scale: { x: 1, y: 1 },
+      isStealthed: false,
+    };
+    const enemyFarBehindWall: FogHiddenTokenInfo = {
+      tokenId: "e-far",
+      name: "Far Orc",
+      position: { x: -450, y: 0 }, // 22.5 ft (outside 15 ft muffled hearing, inside 30 ft tremorsense)
+      rotation: 0,
+      scale: { x: 1, y: 1 },
+      isStealthed: false,
+    };
+
+    // Hearing (30 ft) detects close enemy muffled, misses far enemy behind wall
+    const hearingPings = detectWeakSensePings({
+      mode: "directional_individual",
+      hiddenTokens: [enemyCloseBehindWall, enemyFarBehindWall],
+      visibleTokenIds: new Set(),
+      viewers: [
+        {
+          tokenId: "pc-1",
+          position: { x: 0, y: 0 },
+          facingDeg: 0,
+          coneAngleDeg: 90,
+          rangePx: 600,
+          weakSenses: [
+            { kind: "hearing", rangeFt: 30, throughWalls: true, enabled: true },
+          ],
+        },
+      ],
+      walls: [wall],
+      dpi,
+    });
+    assert.deepEqual(
+      hearingPings.map((p) => ({ id: p.tokenId, muffled: p.muffled })),
+      [{ id: "e-close", muffled: true }]
+    );
+
+    // Scent (throughWalls: false) is blocked by the solid wall
+    const scentPings = detectWeakSensePings({
+      mode: "directional_individual",
+      hiddenTokens: [enemyCloseBehindWall],
+      visibleTokenIds: new Set(),
+      viewers: [
+        {
+          tokenId: "pc-1",
+          position: { x: 0, y: 0 },
+          facingDeg: 0,
+          coneAngleDeg: 90,
+          rangePx: 600,
+          weakSenses: [
+            { kind: "scent", rangeFt: 30, throughWalls: false, enabled: true },
+          ],
+        },
+      ],
+      walls: [wall],
+      dpi,
+    });
+    assert.equal(scentPings.length, 0);
+
+    // Tremorsense (throughWalls: true) detects BOTH close & far enemies through the wall!
+    const tremorPings = detectWeakSensePings({
+      mode: "directional_individual",
+      hiddenTokens: [enemyCloseBehindWall, enemyFarBehindWall],
+      visibleTokenIds: new Set(),
+      viewers: [
+        {
+          tokenId: "pc-1",
+          position: { x: 0, y: 0 },
+          facingDeg: 0,
+          coneAngleDeg: 90,
+          rangePx: 600,
+          weakSenses: [
+            {
+              kind: "tremorsense",
+              rangeFt: 30,
+              throughWalls: true,
+              enabled: true,
+            },
+          ],
+        },
+      ],
+      walls: [wall],
+      dpi,
+    });
+    assert.deepEqual(
+      tremorPings.map((p) => p.tokenId),
+      ["e-close", "e-far"]
+    );
+  });
+
+  it("auto-enables PF2e Scent/Tremorsense from character ancestry or feats", () => {
+    const senses = inferPf2eWeakSenses(
+      { ancestry: "Kholo", combatFeats: { featNames: ["Tremorsense"] } },
+      DEFAULT_WEAK_SENSES
+    );
+    assert.equal(senses.find((s) => s.kind === "scent")?.enabled, true);
+    assert.equal(senses.find((s) => s.kind === "tremorsense")?.enabled, true);
   });
 });
