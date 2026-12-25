@@ -987,6 +987,7 @@ export function App() {
     isGm,
     isObrReady: obr.isReady,
     playerId: obr.playerId,
+    playerName: obr.playerName,
     roomId: obr.roomId ?? "standalone",
     characters,
     playerOwnedSheets: visiblePlayerSheets,
@@ -2780,7 +2781,9 @@ export function App() {
             <Eye size={12} />{" "}
             {fog.config.mode === "directional_individual" ||
             fog.config.mode === "directional_shared"
-              ? `Fog ${fog.config.defaultConeAngleDeg}°`
+              ? !isGm && fog.activeViewerTokenIds.length === 0
+                ? "Fog · Pick Token"
+                : `Fog ${fog.config.defaultConeAngleDeg}°`
               : fog.config.mode === "reveal_all"
               ? "Reveal All"
               : "Fog"}
@@ -3251,6 +3254,7 @@ export function App() {
           characters={characters}
           playerOwnedSheets={visiblePlayerSheets}
           sceneTokens={isGm ? obr.gmSceneTokens : obr.sceneTokens}
+          partyPlayers={obr.partyPlayers}
           onClose={() => setFogOpen(false)}
         />
       )}

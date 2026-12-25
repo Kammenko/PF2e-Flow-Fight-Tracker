@@ -26,6 +26,15 @@ export interface TokenVisionOverride {
   tokenId: string;
   /** Optional friendly label for non-PC tokens configured individually by the GM. */
   label?: string;
+  /**
+   * Which player sees through this token in `directional_individual` mode:
+   * - undefined / "": Auto (linked Pathbuilder sheet or OBR token creator)
+   * - "__ALL__": Every player sees through this token (e.g. shared torch/lantern/scout)
+   * - <playerId>: That specific Owlbear player
+   */
+  ownerPlayerId?: string;
+  /** Friendly player name backup in case playerId changes across reconnects. */
+  ownerPlayerName?: string;
   /** Vision cone angle in degrees (30..360). Undefined inherits global default. */
   coneAngleDeg?: number;
   /** Vision range in feet (5..300). Undefined inherits global or PF2e sheet sense. */

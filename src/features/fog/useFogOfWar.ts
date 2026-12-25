@@ -39,13 +39,19 @@ import {
 import {
   inferPf2eVisionRangeFt,
   inferPf2eWeakSenses,
+  resolvePlayerViewerTokenIds,
 } from "./visibilityMath";
+
+const PLAYER_FALLBACK_TOKEN_LS_PREFIX = "pf2e_flow_fog_player_token_v1_";
 
 export interface UseFogOfWarReturn {
   config: FogGlobalConfig;
   doors: FogDoorInfo[];
   wallCount: number;
   drawingMode: "none" | "wall" | "door";
+  activeViewerTokenIds: string[];
+  playerFallbackTokenId: string;
+  setPlayerFallbackTokenId: (tokenId: string) => void;
   updateConfig: (patch: Partial<FogGlobalConfig>) => void;
   setMode: (mode: FogVisionMode) => void;
   setDefaultWeakSense: (
@@ -91,6 +97,7 @@ export function useFogOfWar(params: {
   isGm: boolean;
   isObrReady: boolean;
   playerId: string;
+  playerName: string;
   roomId: string;
   characters: CharacterSheet[];
   playerOwnedSheets: CharacterSheet[];
@@ -100,6 +107,7 @@ export function useFogOfWar(params: {
     isGm,
     isObrReady,
     playerId,
+    playerName,
     roomId,
     characters,
     playerOwnedSheets,
@@ -113,6 +121,31 @@ export function useFogOfWar(params: {
   const [doors, setDoors] = useState<FogDoorInfo[]>([]);
   const [wallCount, setWallCount] = useState<number>(0);
   const [drawingMode, setDrawingMode] = useState<"none" | "wall" | "door">("none");
+  const [activeViewerTokenIds, setActiveViewerTokenIds] = useState<string[]>([]);
+  const fallbackLsKey = `${PLAYER_FALLBACK_TOKEN_LS_PREFIX}${roomId || "standalone"}`;
+  const [playerFallbackTokenId, setPlayerFallbackTokenIdState] = useState<string>(() => {
+    try {
+      return localStorage.getItem(fallbackLsKey) ?? "";
+    } catch {
+      return "";
+    }
+  });
+
+  const setPlayerFallbackTokenId = useCallback(
+    (tokenId: string) => {
+      setPlayerFallbackTokenIdState(tokenId);
+      try {
+        if (tokenId) {
+          localStorage.setItem(fallbackLsKey, tokenId);
+        } else {
+          localStorage.removeItem(fallbackLsKey);
+        }
+      } catch {
+        // Ignore storage errors
+      }
+    },
+    [fallbackLsKey]
+  );
 
   const configRef = useRef(config);
   configRef.current = config;
@@ -185,15 +218,23 @@ export function useFogOfWar(params: {
       (item) => item.layer === "CHARACTER" && isImage(item) && !item.attachedTo
     );
 
-    const ownedTokenIds = new Set(
-      playerOwnedSheets
-        .map((s) => s.linkedTokenId)
-        .filter((id): id is string => Boolean(id))
-    );
-    const sharedTokenIds = new Set([...cfg.partyTokenIds, ...ownedTokenIds]);
+    const linkedSheetTokenIds = playerOwnedSheets
+      .map((s) => s.linkedTokenId)
+      .filter((id): id is string => Boolean(id));
 
-    const viewerTokenIds =
-      cfg.mode === "directional_shared" ? sharedTokenIds : ownedTokenIds;
+    const viewerTokenIds = resolvePlayerViewerTokenIds({
+      mode: cfg.mode,
+      playerId,
+      playerName,
+      linkedSheetTokenIds,
+      playerFallbackTokenId,
+      config: cfg,
+      sceneTokens: sceneChars.map((item) => ({
+        id: item.id,
+        createdUserId: item.createdUserId,
+        name: item.name,
+      })),
+    });
 
     const sheetByToken = new Map<string, CharacterSheet>();
     for (const s of [...characters, ...playerOwnedSheets]) {
@@ -226,6 +267,8 @@ export function useFogOfWar(params: {
       });
     }
 
+    setActiveViewerTokenIds(viewers.map((v) => v.tokenId));
+
     scheduleLocalFogRender({
       isGm: false,
       config: cfg,
@@ -237,6 +280,9 @@ export function useFogOfWar(params: {
   }, [
     isObrReady,
     isGm,
+    playerId,
+    playerName,
+    playerFallbackTokenId,
     characters,
     playerOwnedSheets,
     exploredScopeKey,
@@ -275,7 +321,13 @@ export function useFogOfWar(params: {
       clearExploredCells(exploredScopeKey);
     }
     void recomputeRef.current();
-  }, [config, hiddenTokens, playerOwnedSheets, exploredScopeKey]);
+  }, [
+    config,
+    hiddenTokens,
+    playerOwnedSheets,
+    playerFallbackTokenId,
+    exploredScopeKey,
+  ]);
 
   useEffect(() => {
     if (!isObrReady) return;
@@ -503,12 +555,14 @@ export function useFogOfWar(params: {
     }) => {
       const targetTokenId =
         opts.tokenId ??
-        playerOwnedSheets.find((s) => s.linkedTokenId)?.linkedTokenId;
+        activeViewerTokenIds[0] ??
+        playerOwnedSheets.find((s) => s.linkedTokenId)?.linkedTokenId ??
+        playerFallbackTokenId;
       if (!targetTokenId) return;
       await rotateTokenFacing(targetTokenId, opts);
       await recomputeRef.current();
     },
-    [playerOwnedSheets]
+    [activeViewerTokenIds, playerOwnedSheets, playerFallbackTokenId]
   );
 
   return {
@@ -516,6 +570,9 @@ export function useFogOfWar(params: {
     doors,
     wallCount,
     drawingMode,
+    activeViewerTokenIds,
+    playerFallbackTokenId,
+    setPlayerFallbackTokenId,
     updateConfig,
     setMode,
     setDefaultWeakSense,

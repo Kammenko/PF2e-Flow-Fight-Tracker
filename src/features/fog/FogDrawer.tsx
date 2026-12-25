@@ -16,7 +16,11 @@ import {
   Users,
   X,
 } from "lucide-react";
-import type { CharacterSheet, TokenRef } from "../../core/types";
+import type {
+  CharacterSheet,
+  PartyMemberRef,
+  TokenRef,
+} from "../../core/types";
 import type { UseFogOfWarReturn } from "./useFogOfWar";
 import {
   DEFAULT_WEAK_SENSES,
@@ -37,6 +41,7 @@ interface FogDrawerProps {
   characters: CharacterSheet[];
   playerOwnedSheets: CharacterSheet[];
   sceneTokens: TokenRef[];
+  partyPlayers: PartyMemberRef[];
   onClose: () => void;
 }
 
@@ -96,6 +101,7 @@ export function FogDrawer({
   characters,
   playerOwnedSheets,
   sceneTokens,
+  partyPlayers,
   onClose,
 }: FogDrawerProps) {
   const [notice, setNotice] = useState<string | null>(null);
@@ -122,6 +128,14 @@ export function FogDrawer({
 
   const myLinkedSheets = playerOwnedSheets.filter((s) =>
     Boolean(s.linkedTokenId)
+  );
+  const myViewerIds = Array.from(
+    new Set([
+      ...fog.activeViewerTokenIds,
+      ...myLinkedSheets
+        .map((s) => s.linkedTokenId)
+        .filter((id): id is string => Boolean(id)),
+    ])
   );
 
   return (
@@ -155,10 +169,13 @@ export function FogDrawer({
               </div>
             </div>
 
-            {myLinkedSheets.length > 0 ? (
-              myLinkedSheets.map((sheet) => {
-                const tid = sheet.linkedTokenId as string;
+            {myViewerIds.length > 0 ? (
+              myViewerIds.map((tid) => {
+                const sheet = myLinkedSheets.find((s) => s.linkedTokenId === tid);
+                const tok = tokenById.get(tid);
                 const ov = config.tokenOverrides[tid];
+                const displayName =
+                  sheet?.name ?? ov?.label ?? tok?.name ?? "Your Token";
                 const isBlinded = ov?.enabled === false;
                 const myAngle = ov?.coneAngleDeg ?? config.defaultConeAngleDeg;
                 const myRangeFt =
@@ -171,7 +188,7 @@ export function FogDrawer({
 
                 return (
                   <div
-                    key={sheet.characterKey}
+                    key={tid}
                     className="stack-xs"
                     style={{
                       padding: 8,
@@ -181,7 +198,7 @@ export function FogDrawer({
                     }}
                   >
                     <div className="row-title">
-                      {sheet.name}{" "}
+                      {displayName}{" "}
                       {isBlinded && (
                         <span className="pill pill-danger">Blinded</span>
                       )}
@@ -275,10 +292,47 @@ export function FogDrawer({
                 );
               })
             ) : (
-              <div className="row-sub">
-                Link your character sheet to your map token in the{" "}
-                <strong>Sheet</strong> tab so your vision cone &amp; senses
-                attach to your token.
+              <div className="alert alert-error stack-xs">
+                <div>
+                  <strong>No vision token assigned to you yet</strong> (which is
+                  why the map looks black). Pick your map token below or ask the
+                  GM to set you as its Owner in Fog:
+                </div>
+                {sceneTokens.length > 0 && (
+                  <select
+                    className="select"
+                    value={fog.playerFallbackTokenId}
+                    onChange={(e) => fog.setPlayerFallbackTokenId(e.target.value)}
+                  >
+                    <option value="">-- Pick your token on this map --</option>
+                    {sceneTokens.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name}
+                      </option>
+                    ))}
+                  </select>
+                )}
+              </div>
+            )}
+
+            {myViewerIds.length > 0 && sceneTokens.length > 0 && (
+              <div style={{ marginTop: 4 }}>
+                <label className="field-label" htmlFor="player-fallback-tok">
+                  My Vision Token (Fallback Override)
+                </label>
+                <select
+                  id="player-fallback-tok"
+                  className="select"
+                  value={fog.playerFallbackTokenId}
+                  onChange={(e) => fog.setPlayerFallbackTokenId(e.target.value)}
+                >
+                  <option value="">Auto (GM Assigned / Sheet)</option>
+                  {sceneTokens.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.name}
+                    </option>
+                  ))}
+                </select>
               </div>
             )}
           </div>
@@ -653,6 +707,36 @@ export function FogDrawer({
                               <Trash2 size={11} />
                             </button>
                           )}
+                        </div>
+
+                        <div>
+                          <div className="row-sub">Owner (Who Sees Through This)</div>
+                          <select
+                            className="select"
+                            value={ov?.ownerPlayerId ?? ""}
+                            onChange={(e) => {
+                              const val = e.target.value;
+                              const matchedPlayer = partyPlayers.find(
+                                (p) => p.id === val
+                              );
+                              fog.setTokenOverride(tid, {
+                                ownerPlayerId: val || undefined,
+                                ownerPlayerName: matchedPlayer?.name,
+                              });
+                            }}
+                          >
+                            <option value="">
+                              Auto (Linked Sheet / Token Creator)
+                            </option>
+                            <option value="__ALL__">
+                              All Players (Shared Torch / Scout)
+                            </option>
+                            {partyPlayers.map((p) => (
+                              <option key={p.id} value={p.id}>
+                                {p.name}
+                              </option>
+                            ))}
+                          </select>
                         </div>
 
                         <div

@@ -11,10 +11,12 @@ import {
   inferPf2eWeakSenses,
   isPointInVisionCone,
   mergeGridCellsToHorizontalRuns,
+  resolvePlayerViewerTokenIds,
   shortestAngleDiffDeg,
   wallPointsToWorldSegments,
 } from "../src/features/fog/visibilityMath.ts";
 import {
+  DEFAULT_FOG_CONFIG,
   DEFAULT_WEAK_SENSES,
   type FogHiddenTokenInfo,
   type FogViewer,
@@ -433,5 +435,56 @@ describe("Weak / Imprecise Senses (Hearing, Scent, Tremorsense)", () => {
     );
     assert.equal(senses.find((s) => s.kind === "scent")?.enabled, true);
     assert.equal(senses.find((s) => s.kind === "tremorsense")?.enabled, true);
+  });
+
+  it("resolves player viewer tokens via GM owner assignment, __ALL__ shared lights, OBR creator, or fallback", () => {
+    const config = {
+      ...DEFAULT_FOG_CONFIG,
+      mode: "directional_individual" as const,
+      tokenOverrides: {
+        "tok-gm-assigned": {
+          tokenId: "tok-gm-assigned",
+          ownerPlayerId: "player-1",
+        },
+        "tok-shared-torch": {
+          tokenId: "tok-shared-torch",
+          ownerPlayerId: "__ALL__",
+        },
+        "tok-other": {
+          tokenId: "tok-other",
+          ownerPlayerId: "player-2",
+        },
+      },
+    };
+
+    const resolved = resolvePlayerViewerTokenIds({
+      mode: "directional_individual",
+      playerId: "player-1",
+      playerName: "Alice",
+      linkedSheetTokenIds: [],
+      config,
+      sceneTokens: [
+        { id: "tok-gm-assigned", createdUserId: "gm" },
+        { id: "tok-shared-torch", createdUserId: "gm" },
+        { id: "tok-other", createdUserId: "gm" },
+        { id: "tok-self-created", createdUserId: "player-1" },
+      ],
+    });
+    assert.deepEqual(
+      Array.from(resolved).sort(),
+      ["tok-gm-assigned", "tok-self-created", "tok-shared-torch"]
+    );
+
+    // Fallback works when nothing else matches
+    const fallbackOnly = resolvePlayerViewerTokenIds({
+      mode: "directional_individual",
+      playerId: "player-3",
+      playerName: "Bob",
+      linkedSheetTokenIds: [],
+      playerFallbackTokenId: "tok-bob",
+      config: DEFAULT_FOG_CONFIG,
+      sceneTokens: [{ id: "tok-bob", createdUserId: "gm" }],
+    });
+    assert.deepEqual(Array.from(fallbackOnly), ["tok-bob"]);
   });
 });

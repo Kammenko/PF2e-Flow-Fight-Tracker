@@ -351,6 +351,21 @@ async function resolveSceneMapGridBounds(
   dpi: number,
   viewers: FogViewer[]
 ): Promise<{ minGx: number; maxGx: number; minGy: number; maxGy: number }> {
+  // Always ensure active viewers are covered even on massive maps
+  let vMinGx = Infinity;
+  let vMaxGx = -Infinity;
+  let vMinGy = Infinity;
+  let vMaxGy = -Infinity;
+  for (const v of viewers) {
+    const gx = Math.floor(v.position.x / dpi);
+    const gy = Math.floor(v.position.y / dpi);
+    const rCells = Math.ceil(v.rangePx / dpi) + 2;
+    vMinGx = Math.min(vMinGx, gx - rCells);
+    vMaxGx = Math.max(vMaxGx, gx + rCells);
+    vMinGy = Math.min(vMinGy, gy - rCells);
+    vMaxGy = Math.max(vMaxGy, gy + rCells);
+  }
+
   try {
     const mapItems = await OBR.scene.items.getItems(
       (item) => item.layer === "MAP"
@@ -362,16 +377,28 @@ async function resolveSceneMapGridBounds(
       let minGy = Math.floor(box.min.y / dpi) - 2;
       let maxGy = Math.ceil(box.max.y / dpi) + 2;
 
-      // Clamp to a sane maximum window (120x120 cells around center) for 60fps safety
+      if (Number.isFinite(vMinGx)) {
+        minGx = Math.min(minGx, vMinGx);
+        maxGx = Math.max(maxGx, vMaxGx);
+        minGy = Math.min(minGy, vMinGy);
+        maxGy = Math.max(maxGy, vMaxGy);
+      }
+
+      // Clamp to a sane maximum window (120x120 cells) centered on viewers when available
+      const centerGx = Number.isFinite(vMinGx)
+        ? Math.round((vMinGx + vMaxGx) / 2)
+        : Math.round((minGx + maxGx) / 2);
+      const centerGy = Number.isFinite(vMinGy)
+        ? Math.round((vMinGy + vMaxGy) / 2)
+        : Math.round((minGy + maxGy) / 2);
+
       if (maxGx - minGx > 120) {
-        const cx = Math.round((minGx + maxGx) / 2);
-        minGx = cx - 60;
-        maxGx = cx + 60;
+        minGx = centerGx - 60;
+        maxGx = centerGx + 60;
       }
       if (maxGy - minGy > 120) {
-        const cy = Math.round((minGy + maxGy) / 2);
-        minGy = cy - 60;
-        maxGy = cy + 60;
+        minGy = centerGy - 60;
+        maxGy = centerGy + 60;
       }
       return { minGx, maxGx, minGy, maxGy };
     }
@@ -571,12 +598,14 @@ async function drainFogRenderQueue(): Promise<void> {
       appendRectCommand(fogCmds, maxX, minY, maxX + padOuter, maxY);
 
       if (fogCmds.length > 0) {
+        // Render on TEXT layer (above MAP/CHARACTER/ATTACHMENT, below POINTER weak-sense pings)
+        // so it NEVER interacts with OBR's built-in FOG layer invert/fill state!
         const blackFog = buildPath()
           .commands(fogCmds)
           .fillColor("#040509")
           .fillOpacity(1)
           .strokeOpacity(0)
-          .layer("FOG")
+          .layer("TEXT")
           .disableHit(true)
           .locked(true)
           .metadata(meta)

@@ -560,3 +560,83 @@ export function inferPf2eWeakSenses(
   }
   return cloned;
 }
+
+/**
+ * Resolves which scene CHARACTER token IDs a player sees through.
+ * Supports:
+ * 1. GM explicit `ownerPlayerId` (exact playerId, `"__ALL__"` shared light/scout, or `ownerPlayerName`)
+ * 2. GM-assigned Pathbuilder sheets (`linkedSheetTokenIds`)
+ * 3. Tokens created directly by this player in Owlbear (`createdUserId === playerId`)
+ * 4. Player's manual fallback token selection (`playerFallbackTokenId`)
+ * 5. In `directional_shared`, all party/configured tokens.
+ */
+export function resolvePlayerViewerTokenIds(params: {
+  mode: FogGlobalConfig["mode"];
+  playerId: string;
+  playerName: string;
+  linkedSheetTokenIds: string[];
+  playerFallbackTokenId?: string | null;
+  config: FogGlobalConfig;
+  sceneTokens: Array<{ id: string; createdUserId?: string; name?: string }>;
+}): Set<string> {
+  const {
+    mode,
+    playerId,
+    playerName,
+    linkedSheetTokenIds,
+    playerFallbackTokenId,
+    config,
+    sceneTokens,
+  } = params;
+
+  const owned = new Set<string>();
+  const lowerPlayerName = playerName.trim().toLowerCase();
+
+  // 1. Linked Pathbuilder sheets assigned to this player
+  for (const tid of linkedSheetTokenIds) {
+    if (tid) owned.add(tid);
+  }
+
+  // 2. Explicit GM per-token owner assignments (or "__ALL__" shared torches/scouts)
+  for (const [tid, ov] of Object.entries(config.tokenOverrides ?? {})) {
+    if (!ov) continue;
+    if (ov.ownerPlayerId === "__ALL__") {
+      owned.add(tid);
+    } else if (ov.ownerPlayerId && ov.ownerPlayerId === playerId) {
+      owned.add(tid);
+    } else if (
+      ov.ownerPlayerName &&
+      lowerPlayerName &&
+      ov.ownerPlayerName.trim().toLowerCase() === lowerPlayerName
+    ) {
+      owned.add(tid);
+    }
+  }
+
+  // 3. Tokens created directly by this player in OBR
+  for (const tok of sceneTokens) {
+    if (tok.createdUserId && tok.createdUserId === playerId) {
+      owned.add(tok.id);
+    }
+  }
+
+  // 4. Player self-selected fallback token (when GM hasn't explicitly assigned one)
+  if (owned.size === 0 && playerFallbackTokenId) {
+    if (sceneTokens.some((t) => t.id === playerFallbackTokenId)) {
+      owned.add(playerFallbackTokenId);
+    }
+  }
+
+  if (mode === "directional_shared") {
+    const shared = new Set<string>(owned);
+    for (const tid of config.partyTokenIds ?? []) {
+      if (tid) shared.add(tid);
+    }
+    for (const tid of Object.keys(config.tokenOverrides ?? {})) {
+      shared.add(tid);
+    }
+    return shared;
+  }
+
+  return owned;
+}
