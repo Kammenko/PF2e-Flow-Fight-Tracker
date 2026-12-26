@@ -12,6 +12,7 @@ import {
   Compass,
   Plug,
   Eye,
+  Mountain,
 } from "lucide-react";
 import { LOGO_URL } from "./core/constants";
 import { createDefaultFightSession, localStore } from "./core/storage";
@@ -30,6 +31,7 @@ import type {
   BattlePhase,
   CampaignBackupDocument,
   CharacterSheet,
+  CharacterSpeeds,
   CombatEvent,
   FightSession,
   MonsterTemplate,
@@ -155,6 +157,20 @@ import {
 } from "./features/connector/adapter";
 import { useFogOfWar } from "./features/fog/useFogOfWar";
 import { FogDrawer } from "./features/fog/FogDrawer";
+import { useTerrainMovement } from "./features/movement/useTerrainMovement";
+import { TerrainMovementDrawer } from "./features/movement/TerrainMovementDrawer";
+import {
+  MovementCheckModal,
+  type MovementCheckResolution,
+} from "./features/movement/MovementCheckModal";
+import {
+  getGroundElevationAtCell,
+  shouldFallAtEndOfTurn,
+} from "./features/movement/pf2eMovementEngine";
+import type {
+  MovementMode,
+  RequiredMovementCheck,
+} from "./features/movement/types";
 
 type ActiveTab = "explore" | "battle" | "combat" | "sheet" | "party" | "gm" | "flow";
 
@@ -186,6 +202,23 @@ export function App() {
   const [helpOpen, setHelpOpen] = useState<boolean>(false);
   const [connectorOpen, setConnectorOpen] = useState<boolean>(false);
   const [fogOpen, setFogOpen] = useState<boolean>(false);
+  const [terrainOpen, setTerrainOpen] = useState<boolean>(false);
+  const [movementMode, setMovementModeState] = useState<MovementMode>("land");
+  const [activeMovementCheck, setActiveMovementCheck] =
+    useState<RequiredMovementCheck | null>(null);
+
+  const handleChangeMovementMode = useCallback((nextMode: MovementMode) => {
+    setMovementModeState(nextMode);
+    try {
+      if (typeof BroadcastChannel !== "undefined") {
+        const bc = new BroadcastChannel("pf2e-flow-terrain-local");
+        bc.postMessage({ type: "MOVEMENT_MODE_UPDATED", movementMode: nextMode });
+        bc.close();
+      }
+    } catch {
+      // Ignore
+    }
+  }, []);
   const connector = useBattleConnector({
     isGm,
     playerId: obr.playerId,
@@ -2586,13 +2619,52 @@ export function App() {
 
   const handlePlayerEndTurnRelay = useCallback(() => {
     if (isGm || !activeCharacter) return;
+
+    // PF2e Fly rule: ending your turn airborne without taking a Fly action causes you to fall!
+    if (activeCharacter.linkedTokenId) {
+      const altState = terrainRef.current?.altitudes[activeCharacter.linkedTokenId];
+      const tok = obr.sceneTokens.find((t) => t.id === activeCharacter.linkedTokenId);
+      if (altState && altState.elevationFt > 0 && tok) {
+        const gx = tok.gridCell?.x ?? Math.floor(tok.position.x / 150);
+        const gy = tok.gridCell?.y ?? Math.floor(tok.position.y / 150);
+        const ground = getGroundElevationAtCell(
+          gx,
+          gy,
+          terrainRef.current?.zones ?? [],
+          { includeHiddenPits: true }
+        );
+        const fallCheck = shouldFallAtEndOfTurn({
+          tokenElevationFt: altState.elevationFt,
+          groundElevationFt: ground,
+          usedFlyActionThisTurn: altState.usedFlyActionThisTurn,
+        });
+        if (fallCheck.falls) {
+          setActiveMovementCheck({
+            kind: "fall",
+            title: `Airborne Fall (${fallCheck.fallDistanceFt} ft — no Fly action used!)`,
+            skillLabel: "Reflex",
+            dc: 15,
+            actionCost: 0,
+            distanceFt: fallCheck.fallDistanceFt,
+            summary: `You ended your turn ${fallCheck.fallDistanceFt} ft in the air without using a Fly action!`,
+            canGrabEdge: false,
+            canArrestFall: Boolean(
+              activeCharacter.speeds?.fly && activeCharacter.speeds.fly > 0
+            ),
+          });
+        } else {
+          terrainRef.current?.markFlyActionUsed(activeCharacter.linkedTokenId, false);
+        }
+      }
+    }
+
     void broadcastPlayerEndTurn({
       characterKey: activeCharacter.characterKey,
       characterName: activeCharacter.name,
       senderPlayerId: obr.playerId,
       endedAt: Date.now(),
     });
-  }, [isGm, activeCharacter, obr.playerId]);
+  }, [isGm, activeCharacter, obr.playerId, obr.sceneTokens]);
 
   const effectivePlayerSnapshot = useMemo<PlayerBattleSnapshot | null>(() => {
     if (isGm) return null;
@@ -2612,6 +2684,93 @@ export function App() {
     if (effectivePlayerSnapshot?.phase) return effectivePlayerSnapshot.phase;
     return effectivePlayerSnapshot?.visible ? "combat" : "free_roam";
   }, [isGm, activeBattle?.status, effectivePlayerSnapshot]);
+
+  const terrain = useTerrainMovement({
+    isGm,
+    isObrReady: obr.isReady,
+    playerId: obr.playerId,
+    roomId: obr.roomId ?? "standalone",
+    battlePhase: currentPhase,
+    tokens: isGm ? obr.gmSceneTokens : obr.sceneTokens,
+  });
+  const terrainRef = useRef<typeof terrain | null>(null);
+  terrainRef.current = terrain;
+
+  const handleUpdateCharacterSpeeds = useCallback(
+    (characterKey: string, speeds: CharacterSpeeds) => {
+      const existing = latestRef.current.characters.find(
+        (c) => c.characterKey === characterKey
+      );
+      if (!existing) return;
+      handleUpdateCharacter({ ...existing, speeds });
+    },
+    [handleUpdateCharacter]
+  );
+
+  const handleResolveMovementCheck = useCallback(
+    (res: MovementCheckResolution) => {
+      setActiveMovementCheck(null);
+      const actor = activeCharacter;
+      if (actor) {
+        let updated = actor;
+        if (res.damageToApply > 0) {
+          updated = applyHpChangeWithDying(
+            updated,
+            Math.max(0, updated.currentHp - res.damageToApply)
+          ).sheet;
+        }
+        if (res.conditionsToAdd.length > 0) {
+          const existing = normalizeConditions(updated.activeConditions);
+          for (const cname of res.conditionsToAdd) {
+            if (!existing.some((c) => c.name.toLowerCase() === cname.toLowerCase())) {
+              existing.push({ name: cname });
+            }
+          }
+          updated = { ...updated, activeConditions: existing };
+        }
+        if (updated !== actor) {
+          handleUpdateCharacter(updated);
+        }
+        if (res.check.kind === "fall" && actor.linkedTokenId) {
+          terrain.setTokenElevation(actor.linkedTokenId, 0, {
+            usedFlyAction: false,
+          });
+        }
+        if (res.actionCostSpent > 0) {
+          const key = actor.characterKey;
+          setTurnEconomyByChar((prev) => {
+            const cur = prev[key] ?? createFreshTurnEconomy();
+            return {
+              ...prev,
+              [key]: {
+                ...cur,
+                actionsUsed: spendActionPips(
+                  cur.actionsUsed,
+                  Math.min(3, res.actionCostSpent) as 1 | 2 | 3
+                ),
+              },
+            };
+          });
+        }
+        handleLogCombatEvent({
+          id: crypto.randomUUID(),
+          timestamp: Date.now(),
+          kind: "stride",
+          actorCharacterKey: actor.characterKey,
+          actorName: actor.name,
+          actionName: res.check.title,
+          degree: res.degree,
+          damage: res.damageToApply > 0 ? res.damageToApply : undefined,
+          damageType: res.damageToApply > 0 ? "bludgeoning" : undefined,
+          conditions: res.conditionsToAdd.length > 0 ? res.conditionsToAdd : undefined,
+          notes: res.summary,
+          isHighlight: res.damageToApply > 0 || res.degree === "crit_fail",
+        });
+      }
+      setUndoToast(res.summary);
+    },
+    [activeCharacter, handleUpdateCharacter, handleLogCombatEvent, terrain]
+  );
 
   const prevPhaseRef = useRef<BattlePhase>(currentPhase);
   useEffect(() => {
@@ -2696,6 +2855,19 @@ export function App() {
               Role: {obr.role}
             </button>
           )}
+          <button
+            type="button"
+            className={`btn btn-xs ${
+              terrain.zones.length > 0 ? "btn-secondary" : "btn-ghost"
+            }`}
+            onClick={() => setTerrainOpen(true)}
+            title="Terrain, Holes/Heights, Speeds & 3D Elevation"
+          >
+            <Mountain size={12} />{" "}
+            {terrain.zones.length > 0
+              ? `Map (${terrain.zones.length})`
+              : "Map"}
+          </button>
           <button
             type="button"
             className={`btn btn-xs ${
@@ -2915,6 +3087,86 @@ export function App() {
         )}
 
       <main className="app-content">
+        {isGm && terrain.pendingTriggers.length > 0 && (
+          <div className="stack-xs" style={{ marginBottom: 8 }}>
+            {terrain.pendingTriggers.map((trig) => {
+              const linkedEnc = trig.linkedEncounterId
+                ? plannedEncounters.find((e) => e.id === trig.linkedEncounterId)
+                : undefined;
+              return (
+                <div
+                  key={trig.id}
+                  className="reminder-banner reminder-banner-persistent"
+                  role="alert"
+                >
+                  <div>
+                    <strong>
+                      ⚠ {trig.tokenName} crossed &ldquo;{trig.zoneName}&rdquo;
+                    </strong>
+                    {trig.triggerNote && (
+                      <div className="row-sub">{trig.triggerNote}</div>
+                    )}
+                    {trig.zoneKind === "pit" && (
+                      <div className="row-sub">
+                        Hidden Pit ({trig.elevationFt} ft · Reflex DC{" "}
+                        {trig.dc ?? 15})
+                      </div>
+                    )}
+                  </div>
+                  <div className="btn-row" style={{ flexWrap: "wrap", gap: 5, marginTop: 4 }}>
+                    {linkedEnc && (
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-xs"
+                        onClick={() => {
+                          terrain.updateZone(trig.zoneId, { triggered: true });
+                          terrain.dismissTriggerAlert(trig.id);
+                          void handleStartEncounter(linkedEnc, {
+                            spawnPlannedUnplaced: true,
+                          });
+                        }}
+                      >
+                        Start &ldquo;{linkedEnc.name}&rdquo;
+                      </button>
+                    )}
+                    {trig.zoneKind === "pit" && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-xs"
+                        onClick={() => {
+                          terrain.updateZone(trig.zoneId, {
+                            hidden: false,
+                            triggered: true,
+                          });
+                          terrain.setTokenElevation(
+                            trig.tokenId,
+                            trig.elevationFt
+                          );
+                          terrain.dismissTriggerAlert(trig.id);
+                          setUndoToast(
+                            `Revealed pit "${trig.zoneName}" — ${trig.tokenName} dropped to ${trig.elevationFt} ft!`
+                          );
+                        }}
+                      >
+                        Reveal Pit &amp; Drop ({trig.elevationFt} ft)
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="btn btn-ghost btn-xs"
+                      onClick={() => {
+                        terrain.updateZone(trig.zoneId, { triggered: true });
+                        terrain.dismissTriggerAlert(trig.id);
+                      }}
+                    >
+                      Allow Passage &amp; Dismiss
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
         {duePersistentNotice && (
           <div
             className="reminder-banner reminder-banner-persistent"
@@ -3185,6 +3437,35 @@ export function App() {
           sceneTokens={isGm ? obr.gmSceneTokens : obr.sceneTokens}
           partyPlayers={obr.partyPlayers}
           onClose={() => setFogOpen(false)}
+        />
+      )}
+
+      {terrainOpen && (
+        <TerrainMovementDrawer
+          terrain={terrain}
+          isGm={isGm}
+          isObrAvailable={obr.isObrAvailable}
+          activeCharacter={activeCharacter}
+          characters={characters}
+          encounters={plannedEncounters}
+          sceneTokens={isGm ? obr.gmSceneTokens : obr.sceneTokens}
+          movementMode={movementMode}
+          onChangeMovementMode={handleChangeMovementMode}
+          onUpdateCharacterSpeeds={handleUpdateCharacterSpeeds}
+          onTriggerQuickCheck={(chk) => {
+            setTerrainOpen(false);
+            setActiveMovementCheck(chk);
+          }}
+          onClose={() => setTerrainOpen(false)}
+        />
+      )}
+
+      {activeMovementCheck && (
+        <MovementCheckModal
+          check={activeMovementCheck}
+          character={activeCharacter}
+          onResolve={handleResolveMovementCheck}
+          onCancel={() => setActiveMovementCheck(null)}
         />
       )}
 

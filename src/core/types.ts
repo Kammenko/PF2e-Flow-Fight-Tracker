@@ -66,6 +66,25 @@ export interface CharacterCombatFeats {
   featNames: string[];
 }
 
+export interface CharacterSpeeds {
+  land: number;
+  fly?: number;
+  climb?: number;
+  swim?: number;
+  burrow?: number;
+}
+
+export type CatFallRank = "none" | "trained" | "expert" | "master" | "legendary";
+
+export interface MovementFeats {
+  quickJump?: boolean;
+  powerfulLeap?: boolean;
+  cloudJump?: boolean;
+  combatClimber?: boolean;
+  fleet?: boolean;
+  catFall?: CatFallRank;
+}
+
 export interface StoredSpellMetadata extends SpellDictEntry {
   spellKey: string;
   updatedAt: number;
@@ -188,6 +207,8 @@ export interface CharacterSheet {
   spellCasters: SpellCasterEntry[];
   focusSpellGroups?: FocusSpellGroup[];
   combatFeats?: CharacterCombatFeats;
+  speeds?: CharacterSpeeds;
+  movementFeats?: MovementFeats;
   activeConditions?: Array<string | ConditionEntry>;
   persistentDamage?: PersistentDamageEntry[];
   heroPoints?: number;

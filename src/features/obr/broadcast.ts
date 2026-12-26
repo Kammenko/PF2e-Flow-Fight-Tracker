@@ -17,6 +17,10 @@ import type {
   FogHiddenTokensPayload,
   TokenMoveRequestPayload,
 } from "../fog/types";
+import type {
+  TerrainSyncPayload,
+  TriggerCrossedPayload,
+} from "../movement/types";
 
 export interface PlayerEndTurnPayload {
   characterKey: string;
@@ -45,6 +49,9 @@ const localListeners = {
   fogHiddenTokens: new Set<Listener<FogHiddenTokensPayload>>(),
   fogSyncRequest: new Set<Listener<{ playerId: string }>>(),
   tokenMoveRequest: new Set<Listener<TokenMoveRequestPayload>>(),
+  terrainSync: new Set<Listener<TerrainSyncPayload>>(),
+  terrainSyncRequest: new Set<Listener<{ playerId: string }>>(),
+  triggerCrossed: new Set<Listener<TriggerCrossedPayload>>(),
 };
 
 export async function broadcastSaveRequested(
@@ -268,6 +275,48 @@ export async function broadcastTokenMoveRequest(
     );
   } else {
     localListeners.tokenMoveRequest.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastTerrainSync(
+  payload: TerrainSyncPayload
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.TERRAIN_SYNC,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.terrainSync.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastTerrainSyncRequest(
+  payload: { playerId: string }
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.TERRAIN_SYNC_REQUEST,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.terrainSyncRequest.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastTriggerCrossed(
+  payload: TriggerCrossedPayload
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.TRIGGER_CROSSED,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.triggerCrossed.forEach((fn) => fn(payload));
   }
 }
 
@@ -603,6 +652,69 @@ export function subscribeTokenMoveRequest(
 
   return () => {
     localListeners.tokenMoveRequest.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribeTerrainSync(
+  handler: Listener<TerrainSyncPayload>
+): () => void {
+  localListeners.terrainSync.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.TERRAIN_SYNC,
+      (event) => {
+        handler(event.data as TerrainSyncPayload);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.terrainSync.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribeTerrainSyncRequest(
+  handler: Listener<{ playerId: string }>
+): () => void {
+  localListeners.terrainSyncRequest.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.TERRAIN_SYNC_REQUEST,
+      (event) => {
+        handler(event.data as { playerId: string });
+      }
+    );
+  }
+
+  return () => {
+    localListeners.terrainSyncRequest.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribeTriggerCrossed(
+  handler: Listener<TriggerCrossedPayload>
+): () => void {
+  localListeners.triggerCrossed.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.TRIGGER_CROSSED,
+      (event) => {
+        handler(event.data as TriggerCrossedPayload);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.triggerCrossed.delete(handler);
     unsubObr?.();
   };
 }

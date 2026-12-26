@@ -8,7 +8,17 @@ import OBR, {
   type PathCommand,
 } from "@owlbear-rodeo/sdk";
 import { EXTENSION_ID, ICON_URL } from "../../core/constants";
-import { broadcastTokenMoveRequest } from "../obr/broadcast";
+import type { BattlePhase, CharacterSheet } from "../../core/types";
+import {
+  broadcastTokenMoveRequest,
+  broadcastTriggerCrossed,
+} from "../obr/broadcast";
+import { evaluatePf2eMovement } from "../movement/pf2eMovementEngine";
+import type {
+  MovementMode,
+  TerrainZone,
+  TokenAltitudeState,
+} from "../movement/types";
 import { readSceneWallsAndDoors } from "./fogEngine";
 import type { FogGlobalConfig, TokenMoveRequestPayload } from "./types";
 import {
@@ -148,6 +158,16 @@ export interface ClickToMoveToolContext {
   getConfig: () => FogGlobalConfig;
   getLinkedSheetTokenIds: () => string[];
   getFallbackTokenId: () => string;
+  getCharacterForToken?: (tokenId: string) => CharacterSheet | undefined;
+  getZones?: () => TerrainZone[];
+  getAltitudes?: () => Record<string, TokenAltitudeState>;
+  getBattlePhase?: () => BattlePhase;
+  getMovementMode?: () => MovementMode;
+  onMovementCheckPrompt?: (payload: {
+    tokenId: string;
+    checkTitle: string;
+    summary: string;
+  }) => void;
 }
 
 /**
@@ -230,7 +250,43 @@ export async function registerClickToMoveTool(
         })
       : null;
 
-    const accent = evalRes?.blockedByWall ? "#ef4444" : "#38bdf8";
+    const charSheet = ctx.getCharacterForToken?.(tok.id);
+    const zones = ctx.getZones?.() ?? [];
+    const altitudes = ctx.getAltitudes?.() ?? {};
+    const phase = ctx.getBattlePhase?.() ?? "free_roam";
+    const moveMode = ctx.getMovementMode?.() ?? "land";
+    const pf2eEval = evalRes
+      ? evaluatePf2eMovement({
+          fromCell: evalRes.fromCell,
+          toCell: evalRes.toCell,
+          fromElevationFt: altitudes[tok.id]?.elevationFt ?? 0,
+          mode: moveMode,
+          speeds: charSheet?.speeds ?? { land: 25 },
+          feats: charSheet?.movementFeats,
+          activeConditions: (charSheet?.activeConditions ?? []).map((c) =>
+            typeof c === "string" ? c : c.name
+          ),
+          remainingActions: 3,
+          enforceTurnBudget: phase === "combat",
+          zones,
+          isPlayer: ctx.getRole() !== "GM",
+        })
+      : null;
+
+    const isBlocked = Boolean(
+      evalRes?.blockedByWall || (pf2eEval && !pf2eEval.allowed)
+    );
+    const hasCheck = Boolean(pf2eEval && pf2eEval.requiredChecks.length > 0);
+    const accent = isBlocked ? "#ef4444" : hasCheck ? "#f59e0b" : "#38bdf8";
+    const previewText = evalRes
+      ? evalRes.blockedByWall
+        ? `Wall Blocked (${evalRes.distanceFt} ft)`
+        : pf2eEval && !pf2eEval.allowed
+        ? pf2eEval.blockedReason || "Blocked"
+        : pf2eEval
+        ? pf2eEval.summaryLabel
+        : `Move ${evalRes.distanceFt} ft`
+      : "Click destination tile";
 
     if (
       existingIds.has(PREVIEW_RING_ID) &&
@@ -275,9 +331,7 @@ export async function registerClickToMoveTool(
                   x: evalRes.snappedPosition.x - dpi * 0.38,
                   y: evalRes.snappedPosition.y - dpi * 0.62,
                 };
-                const txt = evalRes.blockedByWall
-                  ? `Blocked (${evalRes.distanceFt} ft)`
-                  : `Move ${evalRes.distanceFt} ft`;
+                const txt = previewText;
                 (item as unknown as { text: { plainText: string; style: { fillColor: string } } }).text.plainText = txt;
                 (item as unknown as { text: { style: { fillColor: string } } }).text.style.fillColor = accent;
               }
@@ -355,13 +409,7 @@ export async function registerClickToMoveTool(
 
     const label = buildText()
       .id(PREVIEW_LABEL_ID)
-      .plainText(
-        evalRes
-          ? evalRes.blockedByWall
-            ? `Blocked (${evalRes.distanceFt} ft)`
-            : `Move ${evalRes.distanceFt} ft`
-          : "Click destination tile"
-      )
+      .plainText(previewText)
       .fontSize(13)
       .fontWeight(800)
       .fillColor(accent)
@@ -481,6 +529,78 @@ export async function registerClickToMoveTool(
           "WARNING"
         );
         return;
+      }
+
+      const charSheet = ctx.getCharacterForToken?.(tok.id);
+      const zones = ctx.getZones?.() ?? [];
+      const altitudes = ctx.getAltitudes?.() ?? {};
+      const phase = ctx.getBattlePhase?.() ?? "free_roam";
+      const moveMode = ctx.getMovementMode?.() ?? "land";
+      const pf2eEval = evaluatePf2eMovement({
+        fromCell: evalRes.fromCell,
+        toCell: evalRes.toCell,
+        fromElevationFt: altitudes[tok.id]?.elevationFt ?? 0,
+        mode: moveMode,
+        speeds: charSheet?.speeds ?? { land: 25 },
+        feats: charSheet?.movementFeats,
+        activeConditions: (charSheet?.activeConditions ?? []).map((c) =>
+          typeof c === "string" ? c : c.name
+        ),
+        remainingActions: 3,
+        enforceTurnBudget: phase === "combat",
+        zones,
+        isPlayer: ctx.getRole() !== "GM",
+      });
+
+      if (!pf2eEval.allowed) {
+        await OBR.notification.show(
+          pf2eEval.blockedReason || "Movement blocked by PF2e rules.",
+          "WARNING"
+        );
+        return;
+      }
+
+      if (pf2eEval.crossedTriggers.length > 0 && ctx.getRole() !== "GM") {
+        const trig = pf2eEval.crossedTriggers[0];
+        await broadcastTriggerCrossed({
+          id: crypto.randomUUID(),
+          zoneId: trig.id,
+          zoneName: trig.name,
+          zoneKind: trig.kind,
+          tokenId: tok.id,
+          tokenName: tok.name,
+          playerId: ctx.getPlayerId(),
+          playerName: ctx.getPlayerName(),
+          entryPosition: evalRes.snappedPosition,
+          previousPosition: tok.position,
+          linkedEncounterId: trig.linkedEncounterId,
+          triggerNote: trig.triggerNote,
+          dc: trig.dc,
+          elevationFt: trig.elevationFt,
+          at: Date.now(),
+        });
+        if (trig.pauseAndAskGm || (trig.kind === "pit" && trig.hidden)) {
+          await OBR.notification.show(
+            "Hold on — you triggered something! Waiting for GM...",
+            "INFO"
+          );
+          selectedTokenId = null;
+          await clearClickMovePreview();
+          return;
+        }
+      }
+
+      if (pf2eEval.requiredChecks.length > 0) {
+        const first = pf2eEval.requiredChecks[0];
+        await OBR.notification.show(
+          `${first.title}: Roll ${first.skillLabel} DC ${first.dc} (${first.actionCost}A) — open Terrain to resolve!`,
+          "INFO"
+        );
+        ctx.onMovementCheckPrompt?.({
+          tokenId: tok.id,
+          checkTitle: first.title,
+          summary: first.summary,
+        });
       }
 
       const nextRotation = cfg.autoFaceOnMove

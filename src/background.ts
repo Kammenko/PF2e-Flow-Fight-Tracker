@@ -1,15 +1,32 @@
 import OBR, { isImage } from "@owlbear-rodeo/sdk";
 import { localStore } from "./core/storage";
-import type { CharacterSheet } from "./core/types";
+import type { BattlePhase, CharacterSheet } from "./core/types";
 import {
   broadcastFogConfig,
   broadcastFogHiddenTokens,
   broadcastFogSyncRequest,
+  broadcastTriggerCrossed,
   subscribeFogConfig,
   subscribeFogHiddenTokens,
   subscribeFogSyncRequest,
+  subscribeTerrainSync,
   subscribeTokenMoveRequest,
 } from "./features/obr/broadcast";
+import {
+  getZonesAtCell,
+  traceGridPath,
+} from "./features/movement/pf2eMovementEngine";
+import {
+  loadTerrainZones,
+  loadTokenAltitudes,
+  saveTerrainZones,
+  saveTokenAltitudes,
+} from "./features/movement/terrainOverlays";
+import type {
+  MovementMode,
+  TerrainZone,
+  TokenAltitudeState,
+} from "./features/movement/types";
 import {
   executeGmTokenMoveRequest,
   registerClickToMoveTool,
@@ -39,6 +56,7 @@ import {
 } from "./features/fog/visibilityMath";
 
 const LOCAL_SYNC_CHANNEL = "pf2e-flow-fog-local";
+const TERRAIN_LOCAL_CHANNEL = "pf2e-flow-terrain-local";
 const PLAYER_FALLBACK_TOKEN_LS_PREFIX = "pf2e_flow_fog_player_token_v1_";
 
 function hydrateFogConfig(saved: FogGlobalConfig | null): FogGlobalConfig {
@@ -80,6 +98,137 @@ function startBackgroundRuntime() {
     let cachedCharacters: CharacterSheet[] = [];
     let cachedAssignedByPlayer = new Map<string, Set<string>>();
     let cachedStealthedIds = new Set<string>();
+    let terrainZones: TerrainZone[] = loadTerrainZones(roomId);
+    let tokenAltitudes: Record<string, TokenAltitudeState> =
+      loadTokenAltitudes(roomId);
+    let battlePhase: BattlePhase = "free_roam";
+    let activeMoveMode: MovementMode = "land";
+    const lastLegalPosByToken = new Map<string, { x: number; y: number }>();
+    const firedTriggerCooldown = new Map<string, number>();
+
+    const shouldLockPartyTokensNow = (): boolean =>
+      Boolean(config.lockTokenMovement && battlePhase === "combat");
+
+    /**
+     * GM Watchdog during Exploration & Combat:
+     * - Snaps party tokens back if dragged across a GM `boundary` zone,
+     * - Detects crossing into a GM `trigger` zone or `hidden` pit and alerts the GM!
+     */
+    const enforceBoundariesAndTriggers = async () => {
+      if (role !== "GM" || terrainZones.length === 0) return;
+      const partyIds = getPartyTokenIdsSet();
+      if (partyIds.size === 0) return;
+      const ready = await OBR.scene.isReady();
+      if (!ready) return;
+
+      const [dpi, chars] = await Promise.all([
+        OBR.scene.grid.getDpi(),
+        OBR.scene.items.getItems(
+          (item) =>
+            item.layer === "CHARACTER" &&
+            isImage(item) &&
+            !item.attachedTo &&
+            partyIds.has(item.id)
+        ),
+      ]);
+
+      const snapBacks: Array<{ id: string; position: { x: number; y: number } }> =
+        [];
+
+      for (const tok of chars) {
+        const prev = lastLegalPosByToken.get(tok.id);
+        const curPos = { x: tok.position.x, y: tok.position.y };
+        if (!prev) {
+          lastLegalPosByToken.set(tok.id, curPos);
+          continue;
+        }
+        if (Math.hypot(curPos.x - prev.x, curPos.y - prev.y) < dpi * 0.25) {
+          continue;
+        }
+
+        const fromCell = {
+          gx: Math.floor(prev.x / dpi),
+          gy: Math.floor(prev.y / dpi),
+        };
+        const toCell = {
+          gx: Math.floor(curPos.x / dpi),
+          gy: Math.floor(curPos.y / dpi),
+        };
+        const cells = traceGridPath(fromCell, toCell);
+
+        let hitBoundary: TerrainZone | null = null;
+        let hitTrigger: TerrainZone | null = null;
+
+        for (const c of cells) {
+          const zs = getZonesAtCell(c.gx, c.gy, terrainZones);
+          for (const z of zs) {
+            if (z.kind === "boundary") {
+              hitBoundary = z;
+              break;
+            }
+            if (
+              !hitTrigger &&
+              ((z.kind === "trigger" && !z.triggered) ||
+                (z.kind === "pit" && z.hidden && !z.triggered))
+            ) {
+              hitTrigger = z;
+            }
+          }
+          if (hitBoundary) break;
+        }
+
+        if (hitBoundary) {
+          snapBacks.push({ id: tok.id, position: prev });
+          continue;
+        }
+
+        if (hitTrigger) {
+          const coolKey = `${tok.id}:${hitTrigger.id}`;
+          const lastAt = firedTriggerCooldown.get(coolKey) ?? 0;
+          if (Date.now() - lastAt > 2500) {
+            firedTriggerCooldown.set(coolKey, Date.now());
+            if (hitTrigger.pauseAndAskGm || hitTrigger.kind === "pit") {
+              snapBacks.push({ id: tok.id, position: prev });
+            } else {
+              lastLegalPosByToken.set(tok.id, curPos);
+            }
+            await broadcastTriggerCrossed({
+              id: crypto.randomUUID(),
+              zoneId: hitTrigger.id,
+              zoneName: hitTrigger.name,
+              zoneKind: hitTrigger.kind,
+              tokenId: tok.id,
+              tokenName: tok.name,
+              playerId: tok.createdUserId || "player",
+              playerName: tok.name,
+              entryPosition: curPos,
+              previousPosition: prev,
+              linkedEncounterId: hitTrigger.linkedEncounterId,
+              triggerNote: hitTrigger.triggerNote,
+              dc: hitTrigger.dc,
+              elevationFt: hitTrigger.elevationFt,
+              at: Date.now(),
+            });
+          }
+          continue;
+        }
+
+        lastLegalPosByToken.set(tok.id, curPos);
+      }
+
+      if (snapBacks.length > 0) {
+        const snapMap = new Map(snapBacks.map((s) => [s.id, s.position]));
+        await OBR.scene.items.updateItems(
+          snapBacks.map((s) => s.id),
+          (drafts) => {
+            for (const item of drafts) {
+              const p = snapMap.get(item.id);
+              if (p) item.position = p;
+            }
+          }
+        );
+      }
+    };
 
     const reloadLocalDbMetadata = async () => {
       try {
@@ -172,6 +321,7 @@ function startBackgroundRuntime() {
         if (role === "GM") {
           await ensureSharedSceneFogClearForGm();
           await clearLocalFogAndVision();
+          await enforceBoundariesAndTriggers();
           if (config.mode !== "off" && config.hideOutOfSightTokens) {
             await pushGmHiddenTokens();
           }
@@ -286,6 +436,12 @@ function startBackgroundRuntime() {
       getConfig: () => config,
       getLinkedSheetTokenIds: getPlayerLinkedSheetTokenIds,
       getFallbackTokenId,
+      getCharacterForToken: (tokenId) =>
+        cachedCharacters.find((c) => c.linkedTokenId === tokenId),
+      getZones: () => terrainZones,
+      getAltitudes: () => tokenAltitudes,
+      getBattlePhase: () => battlePhase,
+      getMovementMode: () => activeMoveMode,
     });
 
     // Listen to OBR scene changes continuously (even with popover closed!)
@@ -332,10 +488,22 @@ function startBackgroundRuntime() {
       void reloadLocalDbMetadata().then(() =>
         executeGmTokenMoveRequest({
           req,
-          config,
+          config: {
+            ...config,
+            lockTokenMovement: shouldLockPartyTokensNow(),
+          },
           assignedTokenIdsByPlayer: cachedAssignedByPlayer,
         })
       );
+    });
+
+    subscribeTerrainSync((payload) => {
+      if (role === "GM") return;
+      terrainZones = payload.zones ?? [];
+      tokenAltitudes = payload.altitudes ?? {};
+      battlePhase = payload.battlePhase ?? "free_roam";
+      saveTerrainZones(roomId, terrainZones);
+      saveTokenAltitudes(roomId, tokenAltitudes);
     });
 
     // Same-browser instant sync with the Popover iframe (when GM/Player tweaks FogDrawer)
@@ -348,7 +516,7 @@ function startBackgroundRuntime() {
           if (role === "GM") {
             void syncGmTokenMovementLocks({
               partyTokenIds: getPartyTokenIdsSet(),
-              lockTokenMovement: Boolean(config.lockTokenMovement),
+              lockTokenMovement: shouldLockPartyTokensNow(),
             });
           }
           scheduleRecompute();
@@ -356,6 +524,34 @@ function startBackgroundRuntime() {
           scheduleRecompute();
         } else if (data?.type === "DB_UPDATED") {
           void reloadLocalDbMetadata().then(() => scheduleRecompute());
+        }
+      };
+
+      const tbc = new BroadcastChannel(TERRAIN_LOCAL_CHANNEL);
+      tbc.onmessage = (ev) => {
+        const data = ev.data as {
+          type?: string;
+          zones?: TerrainZone[];
+          altitudes?: Record<string, TokenAltitudeState>;
+          battlePhase?: BattlePhase;
+          movementMode?: MovementMode;
+        };
+        if (data?.type === "TERRAIN_UPDATED") {
+          if (data.zones) terrainZones = data.zones;
+          if (data.altitudes) tokenAltitudes = data.altitudes;
+          if (data.battlePhase) {
+            const prevPhase = battlePhase;
+            battlePhase = data.battlePhase;
+            // Automatically unlock drag in Free Roam & lock in Combat when lockTokenMovement is on!
+            if (role === "GM" && prevPhase !== battlePhase && config.lockTokenMovement) {
+              void syncGmTokenMovementLocks({
+                partyTokenIds: getPartyTokenIdsSet(),
+                lockTokenMovement: shouldLockPartyTokensNow(),
+              });
+            }
+          }
+        } else if (data?.type === "MOVEMENT_MODE_UPDATED" && data.movementMode) {
+          activeMoveMode = data.movementMode;
         }
       };
     }
@@ -371,7 +567,7 @@ function startBackgroundRuntime() {
 
     if (role === "PLAYER") {
       void broadcastFogSyncRequest({ playerId });
-    } else if (config.lockTokenMovement) {
+    } else if (shouldLockPartyTokensNow()) {
       void syncGmTokenMovementLocks({
         partyTokenIds: getPartyTokenIdsSet(),
         lockTokenMovement: true,

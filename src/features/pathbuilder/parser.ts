@@ -1,7 +1,10 @@
 import type {
+  CatFallRank,
   CharacterCombatFeats,
   CharacterSheet,
+  CharacterSpeeds,
   FocusSpellGroup,
+  MovementFeats,
   SheetKind,
   ShieldState,
   SpellCasterEntry,
@@ -33,7 +36,10 @@ interface RawPathbuilderBuild {
     bonushp?: number;
     bonushpPerLevel?: number;
     hp?: number;
+    speed?: number;
+    speedBonus?: number;
   };
+  proficiencies?: Record<string, number>;
   acTotal?: {
     acTotal?: number;
     shieldBonus?: number | null;
@@ -109,6 +115,107 @@ interface RawPathbuilderBuild {
     name?: string;
     abilities?: string[];
   }>;
+}
+
+export function parseSpeedsFromBuild(
+  build: RawPathbuilderBuild,
+  combatFeats: CharacterCombatFeats
+): CharacterSpeeds {
+  const baseSpeed =
+    typeof build.attributes?.speed === "number" && build.attributes.speed > 0
+      ? build.attributes.speed
+      : 25;
+  const bonus =
+    typeof build.attributes?.speedBonus === "number"
+      ? build.attributes.speedBonus
+      : 0;
+  const land = Math.max(5, Math.round(baseSpeed + bonus));
+
+  const combinedText = [
+    ...(combatFeats.featNames ?? []),
+    ...(build.specials ?? []),
+  ]
+    .join(" | ")
+    .toLowerCase();
+
+  const speeds: CharacterSpeeds = { land };
+  if (
+    combinedText.includes("fledgling flight") ||
+    combinedText.includes("full flight") ||
+    combinedText.includes("juvenile flight") ||
+    combinedText.includes("angelic wings") ||
+    combinedText.includes("dragon wings") ||
+    combinedText.includes("fly speed")
+  ) {
+    speeds.fly = land;
+  }
+  if (combinedText.includes("climb speed")) {
+    speeds.climb = land;
+  }
+  if (combinedText.includes("swim speed")) {
+    speeds.swim = land;
+  }
+  if (combinedText.includes("burrow speed")) {
+    speeds.burrow = Math.max(10, Math.floor(land / 2));
+  }
+  return speeds;
+}
+
+export function parseMovementFeatsFromBuild(
+  build: RawPathbuilderBuild,
+  combatFeats: CharacterCombatFeats
+): MovementFeats {
+  const lowerFeats = new Set(
+    [...(combatFeats.featNames ?? []), ...(build.specials ?? [])].map((f) =>
+      f.trim().toLowerCase()
+    )
+  );
+  const has = (needle: string) =>
+    Array.from(lowerFeats).some((f) => f.includes(needle));
+
+  let catFall: CatFallRank = "none";
+  if (has("cat fall")) {
+    const acro = build.proficiencies?.acrobatics ?? 2;
+    catFall =
+      acro >= 8
+        ? "legendary"
+        : acro >= 6
+        ? "master"
+        : acro >= 4
+        ? "expert"
+        : "trained";
+  }
+
+  return {
+    quickJump: has("quick jump"),
+    powerfulLeap: has("powerful leap"),
+    cloudJump: has("cloud jump"),
+    combatClimber: has("combat climber"),
+    fleet: has("fleet"),
+    catFall,
+  };
+}
+
+/**
+ * Parses PF2e creature/monster speed strings such as
+ * `"25 feet, fly 40 feet, climb 20 feet, swim 15 feet"` into `CharacterSpeeds`.
+ */
+export function parseMonsterSpeedString(raw?: string): CharacterSpeeds {
+  const text = (raw ?? "").toLowerCase();
+  const landMatch = /(?:^|,\s*)(\d+)\s*(?:ft|feet)/.exec(text);
+  const flyMatch = /fly\s+(\d+)\s*(?:ft|feet)/.exec(text);
+  const climbMatch = /climb\s+(\d+)\s*(?:ft|feet)/.exec(text);
+  const swimMatch = /swim\s+(\d+)\s*(?:ft|feet)/.exec(text);
+  const burrowMatch = /burrow\s+(\d+)\s*(?:ft|feet)/.exec(text);
+
+  const speeds: CharacterSpeeds = {
+    land: landMatch ? Math.max(5, Number(landMatch[1])) : 25,
+  };
+  if (flyMatch) speeds.fly = Math.max(5, Number(flyMatch[1]));
+  if (climbMatch) speeds.climb = Math.max(5, Number(climbMatch[1]));
+  if (swimMatch) speeds.swim = Math.max(5, Number(swimMatch[1]));
+  if (burrowMatch) speeds.burrow = Math.max(5, Number(burrowMatch[1]));
+  return speeds;
 }
 
 export function makeCharacterKey(name: string, className: string): string {
@@ -502,6 +609,8 @@ export function parsePathbuilderJson(
     spellCasters,
     focusSpellGroups,
     combatFeats,
+    speeds: existing?.speeds ?? parseSpeedsFromBuild(build, combatFeats),
+    movementFeats: parseMovementFeatsFromBuild(build, combatFeats),
     activeConditions: existing?.activeConditions,
     linkedTokenId: existing?.linkedTokenId,
     sourceUrl: sourceUrl ?? existing?.sourceUrl,
