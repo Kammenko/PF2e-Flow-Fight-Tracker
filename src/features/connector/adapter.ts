@@ -303,56 +303,47 @@ export function connectorStateToGmActiveBattle(
       combatantKind: cc.kind,
       name: cc.name,
       characterKey: matchedPc?.characterKey ?? prev?.characterKey,
-      monsterTemplateId:
-        sbTpl?.id ?? prev?.monsterTemplateId,
+      monsterTemplateId: sbTpl?.id ?? prev?.monsterTemplateId,
       linkedTokenId,
       plannedPosition: placement?.position ?? prev?.plannedPosition,
       tokenSnapshot,
-      initiative:
-        typeof cc.initiative === "number" ? cc.initiative : null,
+      initiative: typeof cc.initiative === "number" ? cc.initiative : null,
       initiativeBonus: sbTpl?.perception ?? prev?.initiativeBonus ?? 0,
-      ac:
-        typeof cc.ac === "number"
-          ? cc.ac
-          : sbTpl?.ac ?? matchedPc?.ac ?? prev?.ac ?? 10,
-      maxHp:
-        typeof cc.hpMax === "number"
-          ? cc.hpMax
-          : sbTpl?.maxHp ?? matchedPc?.maxHp ?? prev?.maxHp ?? 0,
-      currentHp:
-        typeof cc.hp === "number"
-          ? cc.hp
-          : prev?.currentHp ?? 0,
-      tempHp: typeof cc.tempHp === "number" ? cc.tempHp : 0,
+      // Strictly preserve server omissions—never invent fallback AC or HP defaults.
+      ac: typeof cc.ac === "number" ? cc.ac : sbTpl?.ac,
+      maxHp: typeof cc.hpMax === "number" ? cc.hpMax : sbTpl?.maxHp,
+      currentHp: typeof cc.hp === "number" ? cc.hp : undefined,
+      tempHp: typeof cc.tempHp === "number" ? cc.tempHp : undefined,
+      hpPercent: typeof cc.hpPercent === "number" ? cc.hpPercent : undefined,
+      hpSteps: typeof cc.hpSteps === "number" ? cc.hpSteps : undefined,
+      hpWords: typeof cc.hpWords === "string" ? cc.hpWords : undefined,
       fortitude: sbTpl?.fortitude ?? prev?.fortitude,
       reflex: sbTpl?.reflex ?? prev?.reflex,
       will: sbTpl?.will ?? prev?.will,
       activeConditions: connectorConditionsToEntries(cc.conditions),
       persistentDamage: prev?.persistentDamage ?? [],
-      isHiddenFromPlayers: Boolean(cc.hidden),
-      revealName: cc.revealName,
-      revealAc: cc.revealAc,
+      // "Sent means shown": Hub never sends hidden creatures.
+      isHiddenFromPlayers: false,
       hpView: cc.hpView,
       isDefeated: Boolean(cc.isDefeated),
       expendedAbilityUses: prev?.expendedAbilityUses ?? {},
     };
   });
 
-  const activeTurnIndex = state.currentCombatantId
-    ? Math.max(
-        0,
-        combatants.findIndex((c) => c.id === state.currentCombatantId)
-      )
-    : 0;
+  const activeTurnIndex =
+    state.hiddenTurn || !state.currentCombatantId
+      ? -1
+      : combatants.findIndex((c) => c.id === state.currentCombatantId);
 
   return {
     id: `connector:${state.fightId}`,
     encounterId: `connector:${state.fightId}`,
     fightSessionId: ctx.existingBattle?.fightSessionId ?? ctx.fightSessionId,
-    name: state.name || "Connected Fight",
+    name: "Connected Fight",
     status: state.phase === "combat" ? "active" : "prep",
     round: state.round,
     activeTurnIndex,
+    hiddenTurn: Boolean(state.hiddenTurn),
     combatants,
     visibility:
       ctx.visibility ??
@@ -429,6 +420,7 @@ export function connectorStateToPlayerSnapshot(
     if (typeof cc.hpMax === "number") view.maxHp = cc.hpMax;
     if (typeof cc.tempHp === "number") view.tempHp = cc.tempHp;
     if (typeof cc.hpPercent === "number") view.hpPercent = cc.hpPercent;
+    if (typeof cc.hpSteps === "number") view.hpSteps = cc.hpSteps;
     const statusLabel = normalizeStatusLabel(cc.hpWords);
     if (statusLabel) view.statusLabel = statusLabel;
 
@@ -439,19 +431,29 @@ export function connectorStateToPlayerSnapshot(
     visible: true,
     phase: state.phase,
     battleId: `connector:${state.fightId}`,
-    // Omit encounter title if server omitted it!
-    name: state.name,
     round: state.round,
     activeTurnCombatantId: state.currentCombatantId ?? undefined,
+    canEndTurn:
+      typeof state.canEndTurn === "boolean" ? state.canEndTurn : undefined,
     showMapOverlays: true,
     combatants,
     updatedAt: Date.now(),
   };
 }
 
+export function shouldAcceptFightState(
+  current: ConnectorFightState | null,
+  incoming: ConnectorFightState | null
+): boolean {
+  if (!incoming || !current) return true;
+  if (current.fightId !== incoming.fightId) return true;
+  return incoming.version >= current.version;
+}
+
 /**
- * Computes the exact minimal list of allowlisted `pf2e-battle-connector/v1`
- * commands needed to mirror local Battle Tracker edits back to the connected server.
+ * Computes the minimal allowlisted Hub GM commands for local edits on a
+ * connected fight. Restricted strictly to APPLY_HP_DELTA, SET_CONDITION, and
+ * REMOVE_CONDITION on shown non-PCs (creatures/hazards).
  */
 export function computeBattleDiffCommands(
   prev: ActiveBattleState,
@@ -464,48 +466,30 @@ export function computeBattleDiffCommands(
   const commands: ConnectorCommand[] = [];
 
   for (const nextC of next.combatants) {
+    // GM tokens get 403 on PCs and 404 on hidden combatants.
+    if (nextC.side === "pc" || nextC.isHiddenFromPlayers) continue;
+
     const cid = nextC.externalId ?? nextC.id;
     const prevC = prevById.get(cid);
     if (!prevC) continue;
 
-    // 1. Initiative change
+    // 1. Relative HP delta (only when both exact HP values are present)
     if (
-      nextC.initiative !== prevC.initiative &&
-      typeof nextC.initiative === "number" &&
-      Number.isFinite(nextC.initiative)
+      typeof nextC.currentHp === "number" &&
+      typeof prevC.currentHp === "number"
     ) {
-      commands.push({
-        type: "SUBMIT_INITIATIVE",
-        fightId,
-        combatantId: cid,
-        value: nextC.initiative,
-      });
+      const hpDelta = Math.round(nextC.currentHp - prevC.currentHp);
+      if (hpDelta !== 0) {
+        commands.push({
+          type: "APPLY_HP_DELTA",
+          fightId,
+          combatantId: cid,
+          delta: hpDelta,
+        });
+      }
     }
 
-    // 2. Temp HP change (distinct command from APPLY_HP_DELTA!)
-    const prevTemp = prevC.tempHp ?? 0;
-    const nextTemp = nextC.tempHp ?? 0;
-    if (nextTemp !== prevTemp && nextTemp >= 0) {
-      commands.push({
-        type: "SET_TEMP_HP",
-        fightId,
-        combatantId: cid,
-        tempHp: Math.max(0, Math.round(nextTemp)),
-      });
-    }
-
-    // 3. Relative HP delta
-    const hpDelta = Math.round(nextC.currentHp - prevC.currentHp);
-    if (hpDelta !== 0) {
-      commands.push({
-        type: "APPLY_HP_DELTA",
-        fightId,
-        combatantId: cid,
-        delta: hpDelta,
-      });
-    }
-
-    // 4. Conditions diff (SET_CONDITION / REMOVE_CONDITION)
+    // 2. Conditions diff (SET_CONDITION / REMOVE_CONDITION)
     commands.push(
       ...diffConditionCommands(
         fightId,
@@ -514,30 +498,6 @@ export function computeBattleDiffCommands(
         nextC.activeConditions
       )
     );
-
-    // 5. Visibility toggles (GM)
-    const hiddenChanged = nextC.isHiddenFromPlayers !== prevC.isHiddenFromPlayers;
-    const revealNameChanged = nextC.revealName !== prevC.revealName;
-    const revealAcChanged = nextC.revealAc !== prevC.revealAc;
-    const hpViewChanged = nextC.hpView !== prevC.hpView;
-    if (hiddenChanged || revealNameChanged || revealAcChanged || hpViewChanged) {
-      const visCmd: Extract<ConnectorCommand, { type: "TOGGLE_VISIBILITY" }> = {
-        type: "TOGGLE_VISIBILITY",
-        fightId,
-        combatantId: cid,
-      };
-      if (hiddenChanged) visCmd.hidden = nextC.isHiddenFromPlayers;
-      if (revealNameChanged && nextC.revealName !== undefined) {
-        visCmd.revealName = nextC.revealName;
-      }
-      if (revealAcChanged && nextC.revealAc !== undefined) {
-        visCmd.revealAc = nextC.revealAc;
-      }
-      if (hpViewChanged && nextC.hpView !== undefined) {
-        visCmd.hpView = nextC.hpView;
-      }
-      commands.push(visCmd);
-    }
   }
 
   return commands;

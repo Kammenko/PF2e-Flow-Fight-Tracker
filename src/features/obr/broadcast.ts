@@ -208,17 +208,14 @@ export async function broadcastPlayerEndTurn(
   }
 }
 
-export async function broadcastConnectorNudge(
-  payload: ConnectorNudgePayload
-): Promise<void> {
+export async function broadcastConnectorNudge(): Promise<void> {
+  const emptyPayload: ConnectorNudgePayload = {};
   if (OBR.isAvailable && OBR.isReady) {
     await OBR.broadcast.sendMessage(
       BROADCAST_CHANNELS.CONNECTOR_NUDGE,
-      payload,
-      { destination: "ALL" }
+      emptyPayload,
+      { destination: "REMOTE" }
     );
-  } else {
-    localListeners.connectorNudge.forEach((fn) => fn(payload));
   }
 }
 

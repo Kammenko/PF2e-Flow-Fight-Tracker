@@ -4,18 +4,15 @@ export const CONNECTOR_SCHEMA = "pf2e-battle-connector/v1" as const;
 
 export const ALLOWED_CONNECTOR_COMMANDS = [
   "PING",
-  "SUBMIT_INITIATIVE",
-  "ROLL_INITIATIVE",
-  "APPLY_HP_DELTA",
-  "SET_TEMP_HP",
-  "SET_CONDITION",
-  "REMOVE_CONDITION",
-  "END_TURN",
   "BEGIN_COMBAT",
   "ADVANCE_TURN",
-  "TOGGLE_VISIBILITY",
   "END_BATTLE",
-  "LOG_COMBAT_EVENT",
+  "APPLY_HP_DELTA",
+  "SET_CONDITION",
+  "REMOVE_CONDITION",
+  "SUBMIT_INITIATIVE",
+  "SET_TEMP_HP",
+  "END_TURN",
 ] as const;
 
 export type AllowedConnectorCommandType =
@@ -39,7 +36,9 @@ export type ConnectorConnectionStatus =
 
 export type ConnectorRole = "gm" | "player";
 
-export type ConnectorHpView = "none" | "bar" | "words" | "full";
+export type ConnectorHpView = "none" | "bar" | "steps" | "words" | "full";
+
+export type ConnectorHpSteps = 0 | 1 | 2 | 3 | 4;
 
 export type ConnectorPhase = "free_roam" | "initiative" | "combat";
 
@@ -58,6 +57,7 @@ export interface ConnectorCapabilities {
   supportsHazards: boolean;
   supportsConditionDurations: boolean;
   supportsCombatLog: boolean;
+  supportsStatblocks?: boolean;
 }
 
 export interface ConnectorMeResponse {
@@ -89,13 +89,11 @@ export interface ConnectorCombatant {
   hpMax?: number;
   tempHp?: number;
   hpPercent?: number;
+  hpSteps?: ConnectorHpSteps;
   hpWords?: ConnectorHpWords | string;
   hpView?: ConnectorHpView;
   ac?: number;
   conditions: Record<string, number | null>;
-  hidden?: boolean;
-  revealName?: boolean;
-  revealAc?: boolean;
   isDefeated: boolean;
   tokenImageUrl?: string | null;
 }
@@ -103,11 +101,14 @@ export interface ConnectorCombatant {
 export interface ConnectorFightState {
   schema: typeof CONNECTOR_SCHEMA;
   fightId: string;
-  name?: string;
   phase: ConnectorPhase;
   round: number;
   version: number;
   currentCombatantId: string | null;
+  /** GM-only exception: true when a hidden creature is acting (currentCombatantId is null). */
+  hiddenTurn?: boolean;
+  /** Player-only: true only when this player may end their own PC's active turn. */
+  canEndTurn?: boolean;
   combatants: ConnectorCombatant[];
 }
 
@@ -172,15 +173,20 @@ export interface ConnectorStatblock {
 export type ConnectorCommand =
   | { type: "PING" }
   | {
-      type: "SUBMIT_INITIATIVE";
+      type: "BEGIN_COMBAT";
       fightId: string;
-      combatantId: string;
-      value: number;
     }
   | {
-      type: "ROLL_INITIATIVE";
+      type: "ADVANCE_TURN";
       fightId: string;
-      combatantId?: string;
+      delta: 1 | -1;
+      expectedCurrentId?: string | null;
+      expectedRound?: number;
+      expectedVersion?: number;
+    }
+  | {
+      type: "END_BATTLE";
+      fightId: string;
     }
   | {
       type: "APPLY_HP_DELTA";
@@ -189,12 +195,6 @@ export type ConnectorCommand =
       delta: number;
       damageType?: string;
       iwrNote?: string;
-    }
-  | {
-      type: "SET_TEMP_HP";
-      fightId: string;
-      combatantId: string;
-      tempHp: number;
     }
   | {
       type: "SET_CONDITION";
@@ -211,49 +211,22 @@ export type ConnectorCommand =
       name: string;
     }
   | {
+      type: "SUBMIT_INITIATIVE";
+      fightId: string;
+      combatantId: string;
+      value: number;
+    }
+  | {
+      type: "SET_TEMP_HP";
+      fightId: string;
+      combatantId: string;
+      tempHp: number;
+    }
+  | {
       type: "END_TURN";
       fightId: string;
       expectedCurrentId: string;
       expectedRound: number;
-    }
-  | {
-      type: "BEGIN_COMBAT";
-      fightId: string;
-    }
-  | {
-      type: "ADVANCE_TURN";
-      fightId: string;
-      delta: 1 | -1;
-      expectedCurrentId?: string;
-      expectedRound?: number;
-    }
-  | {
-      type: "TOGGLE_VISIBILITY";
-      fightId: string;
-      combatantId: string;
-      hidden?: boolean;
-      revealName?: boolean;
-      revealAc?: boolean;
-      hpView?: ConnectorHpView;
-    }
-  | {
-      type: "END_BATTLE";
-      fightId: string;
-    }
-  | {
-      type: "LOG_COMBAT_EVENT";
-      fightId: string;
-      event: {
-        actorName: string;
-        actionName: string;
-        targetName?: string;
-        degree?: string;
-        damage?: number;
-        damageType?: string;
-        conditions?: string[];
-        iwrNote?: string;
-        notes?: string;
-      };
     };
 
 export interface ConnectorCommandEnvelope {
@@ -285,12 +258,8 @@ export interface ConnectorConfig {
   pollIntervalMs?: number;
 }
 
-export interface ConnectorNudgePayload {
-  fightId: string;
-  version?: number;
-  senderId: string;
-  at: number;
-}
+/** Deliberately empty signal so zero fight data ever travels over OBR.broadcast. */
+export type ConnectorNudgePayload = Record<string, never>;
 
 export interface ConnectorMapPlacement {
   key: string; // `${fightId}:${combatantId}`

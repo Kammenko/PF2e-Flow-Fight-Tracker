@@ -314,11 +314,13 @@ export function GmSaveQueue({
                       <div className="card-header">
                         <div className="row-title">
                           {target.tokenName}
-                          {combatant && (
-                            <span className="row-sub" style={{ marginLeft: 6 }}>
-                              HP {combatant.currentHp}/{combatant.maxHp}
-                            </span>
-                          )}
+                          {combatant &&
+                            combatant.currentHp !== undefined &&
+                            combatant.maxHp !== undefined && (
+                              <span className="row-sub" style={{ marginLeft: 6 }}>
+                                HP {combatant.currentHp}/{combatant.maxHp}
+                              </span>
+                            )}
                         </div>
                       </div>
 

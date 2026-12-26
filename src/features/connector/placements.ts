@@ -221,8 +221,8 @@ export async function spawnSavedPlacementsForFight(
 }
 
 /**
- * Automatically mirrors Hub `hidden` visibility changes onto linked OBR tokens
- * whenever the GM unhides/hides a creature from Hub's web UI.
+ * Automatically mirrors Hub "sent means shown" presence changes onto linked OBR
+ * tokens whenever the GM shows or hides a creature from Hub's web UI.
  */
 export async function syncHubVisibilityToObrTokens(
   prevState: ConnectorFightState | null,
@@ -230,22 +230,29 @@ export async function syncHubVisibilityToObrTokens(
   placements: Record<string, ConnectorMapPlacement>
 ): Promise<void> {
   if (!OBR.isAvailable || !OBR.isReady) return;
-  const prevHiddenById = new Map<string, boolean>();
-  if (prevState && prevState.fightId === nextState.fightId) {
-    for (const c of prevState.combatants) {
-      if (typeof c.hidden === "boolean") {
-        prevHiddenById.set(c.id, c.hidden);
-      }
+  if (!prevState || prevState.fightId !== nextState.fightId) return;
+  if (nextState.phase === "free_roam") return;
+
+  const prevIds = new Set(
+    prevState.combatants.filter((c) => c.kind !== "pc").map((c) => c.id)
+  );
+  const nextIds = new Set(
+    nextState.combatants.filter((c) => c.kind !== "pc").map((c) => c.id)
+  );
+
+  for (const id of prevIds) {
+    if (nextIds.has(id)) continue;
+    const placement = placements[placementKey(nextState.fightId, id)];
+    if (placement?.linkedTokenId) {
+      await setTokenVisibility(placement.linkedTokenId, false);
     }
   }
 
-  for (const c of nextState.combatants) {
-    if (c.kind === "pc" || typeof c.hidden !== "boolean") continue;
-    const prevHidden = prevHiddenById.get(c.id);
-    if (prevHidden === undefined || prevHidden === c.hidden) continue;
-    const placement = placements[placementKey(nextState.fightId, c.id)];
+  for (const id of nextIds) {
+    if (prevIds.has(id)) continue;
+    const placement = placements[placementKey(nextState.fightId, id)];
     if (placement?.linkedTokenId) {
-      await setTokenVisibility(placement.linkedTokenId, !c.hidden);
+      await setTokenVisibility(placement.linkedTokenId, true);
     }
   }
 }

@@ -448,6 +448,7 @@ export class WsConnectorTransport implements ConnectorTransport {
         supportsHazards: true,
         supportsConditionDurations: false,
         supportsCombatLog: false,
+        supportsStatblocks: false,
       },
     };
   }
@@ -460,7 +461,6 @@ export class WsConnectorTransport implements ConnectorTransport {
       return [
         {
           fightId: this.latestSnapshot.fightId,
-          name: this.latestSnapshot.name,
           phase: this.latestSnapshot.phase,
           round: this.latestSnapshot.round,
           version: this.latestSnapshot.version,

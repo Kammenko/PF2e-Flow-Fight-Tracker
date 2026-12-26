@@ -48,7 +48,7 @@ export function applyBattleOutcomeToCombatants(
   const nextCombatants = combatants.map((c, idx) => {
     if (idx !== targetIndex) return c;
     const nextHp =
-      validDamage !== undefined
+      validDamage !== undefined && c.currentHp !== undefined
         ? Math.max(0, c.currentHp - validDamage)
         : c.currentHp;
     let nextConds = [...c.activeConditions];
@@ -65,7 +65,8 @@ export function applyBattleOutcomeToCombatants(
     updatedCombatant = {
       ...c,
       currentHp: nextHp,
-      isDefeated: c.side === "npc" ? nextHp <= 0 : c.isDefeated,
+      isDefeated:
+        c.side === "npc" && nextHp !== undefined ? nextHp <= 0 : c.isDefeated,
       activeConditions: nextConds,
     };
     return updatedCombatant;

@@ -39,11 +39,13 @@ function buildSignature(job: OverlayRenderJob): string {
       .map(
         (c, i) =>
           `${c.id}:${i === b.activeTurnIndex ? 1 : 0}:${c.linkedTokenId ?? ""}:${
-            c.currentHp
-          }/${c.maxHp}:${c.activeConditions.map(formatCondition).join(",")}`
+            c.currentHp ?? ""
+          }/${c.maxHp ?? ""}:${c.hpSteps ?? ""}:${c.hpPercent ?? ""}:${
+            c.hpWords ?? ""
+          }:${c.ac ?? ""}:${c.activeConditions.map(formatCondition).join(",")}`
       )
       .join(";");
-    return `GM|${cSig}|${tokenSig}`;
+    return `GM|${b.hiddenTurn ? 1 : 0}|${cSig}|${tokenSig}`;
   }
 
   const snap = job.playerSnapshot;
@@ -55,7 +57,7 @@ function buildSignature(job: OverlayRenderJob): string {
       (c) =>
         `${c.id}:${c.id === snap.activeTurnCombatantId ? 1 : 0}:${
           c.linkedTokenId ?? ""
-        }:${c.hpPercent ?? ""}:${c.statusLabel ?? ""}:${c.activeConditions
+        }:${c.hpPercent ?? ""}:${c.hpSteps ?? ""}:${c.statusLabel ?? ""}:${c.activeConditions
           .map(formatCondition)
           .join(",")}`
     )
@@ -77,12 +79,21 @@ function buildOverlayItemsForToken(params: {
   dpi: number;
   isActiveTurn: boolean;
   hpPercent?: number;
+  hpSteps?: 0 | 1 | 2 | 3 | 4;
   hpLabel?: string;
   conditionsText?: string;
   isPc: boolean;
 }): Item[] {
-  const { token, dpi, isActiveTurn, hpPercent, hpLabel, conditionsText, isPc } =
-    params;
+  const {
+    token,
+    dpi,
+    isActiveTurn,
+    hpPercent,
+    hpSteps,
+    hpLabel,
+    conditionsText,
+    isPc,
+  } = params;
   const items: Item[] = [];
   const wSquares = Math.max(1, token.gridSize?.width ?? 1);
   const hSquares = Math.max(1, token.gridSize?.height ?? 1);
@@ -111,13 +122,47 @@ function buildOverlayItemsForToken(params: {
     items.push(ring);
   }
 
-  // 2. Compact HP Bar underneath token
-  if (hpPercent !== undefined) {
-    const barW = Math.max(54, Math.round(widthPx * 0.82));
-    const barH = 10;
-    const barLeft = token.position.x - barW / 2;
-    const barTop = token.position.y + heightPx / 2 + 4;
+  const barW = Math.max(54, Math.round(widthPx * 0.82));
+  const barH = 10;
+  const barLeft = token.position.x - barW / 2;
+  const barTop = token.position.y + heightPx / 2 + 4;
+  const hasBar = hpSteps !== undefined || hpPercent !== undefined;
 
+  // 2a. 4-Segment Stepped HP Bar (no numbers or continuous percentages)
+  if (hpSteps !== undefined) {
+    const clampedSteps = Math.max(0, Math.min(4, Math.round(hpSteps)));
+    const gap = 3;
+    const segW = Math.max(6, (barW - gap * 3) / 4);
+    const fillColor =
+      clampedSteps <= 1
+        ? "#ef4444"
+        : clampedSteps === 2
+        ? "#f59e0b"
+        : isPc
+        ? "#38bdf8"
+        : "#22c55e";
+
+    for (let i = 0; i < 4; i++) {
+      const filled = i < clampedSteps;
+      const seg = buildShape()
+        .shapeType("RECTANGLE")
+        .width(segW)
+        .height(barH)
+        .position({ x: barLeft + i * (segW + gap), y: barTop })
+        .fillColor(filled ? fillColor : "#111114")
+        .fillOpacity(filled ? 0.95 : 0.88)
+        .strokeColor(filled ? fillColor : "#2e2e3a")
+        .strokeWidth(1.5)
+        .attachedTo(token.id)
+        .disableHit(true)
+        .locked(true)
+        .layer("ATTACHMENT")
+        .metadata(meta)
+        .build();
+      items.push(seg);
+    }
+  } else if (hpPercent !== undefined) {
+    // 2b. Compact Continuous HP Bar underneath token
     const track = buildShape()
       .shapeType("RECTANGLE")
       .width(barW)
@@ -164,24 +209,24 @@ function buildOverlayItemsForToken(params: {
         .build();
       items.push(fill);
     }
+  }
 
-    if (hpLabel) {
-      const text = buildText()
-        .plainText(hpLabel)
-        .fontSize(11)
-        .fontWeight(700)
-        .fillColor("#f4f4f6")
-        .strokeColor("#111114")
-        .strokeWidth(2)
-        .position({ x: barLeft, y: barTop + barH + 2 })
-        .attachedTo(token.id)
-        .disableHit(true)
-        .locked(true)
-        .layer("ATTACHMENT")
-        .metadata(meta)
-        .build();
-      items.push(text);
-    }
+  if (hpLabel) {
+    const text = buildText()
+      .plainText(hpLabel)
+      .fontSize(11)
+      .fontWeight(700)
+      .fillColor("#f4f4f6")
+      .strokeColor("#111114")
+      .strokeWidth(2)
+      .position({ x: barLeft, y: hasBar ? barTop + barH + 2 : barTop })
+      .attachedTo(token.id)
+      .disableHit(true)
+      .locked(true)
+      .layer("ATTACHMENT")
+      .metadata(meta)
+      .build();
+    items.push(text);
   }
 
   // 3. Condition Chip Pill above token
@@ -237,20 +282,37 @@ async function drainOverlayQueue(): Promise<void> {
 
       if (job.role === "GM" && job.gmBattle) {
         const b = job.gmBattle;
+        const isHubBattle = b.id.startsWith("connector:");
         b.combatants.forEach((c, idx) => {
           if (!c.linkedTokenId) return;
           const tok = tokenById.get(c.linkedTokenId);
           if (!tok) return;
-          const pct =
-            c.maxHp > 0 ? Math.round((c.currentHp / c.maxHp) * 100) : 0;
           const conds = c.activeConditions.map(formatCondition).join(" · ");
+          const hasExactHp = c.currentHp !== undefined && c.maxHp !== undefined;
+          const pct = hasExactHp
+            ? c.maxHp! > 0
+              ? Math.round((c.currentHp! / c.maxHp!) * 100)
+              : 0
+            : c.hpSteps === undefined
+            ? c.hpPercent
+            : undefined;
+          const acPart = c.ac !== undefined ? `AC ${c.ac}` : "";
+          const hpPart = hasExactHp
+            ? `${c.currentHp}/${c.maxHp}`
+            : !isHubBattle
+            ? ""
+            : c.hpSteps === undefined && c.hpPercent === undefined && c.hpWords
+            ? c.hpWords
+            : "";
+          const labelParts = [hpPart, acPart].filter(Boolean);
           itemsToAdd.push(
             ...buildOverlayItemsForToken({
               token: tok,
               dpi,
-              isActiveTurn: idx === b.activeTurnIndex,
+              isActiveTurn: !b.hiddenTurn && idx === b.activeTurnIndex,
               hpPercent: pct,
-              hpLabel: `${c.currentHp}/${c.maxHp} · AC ${c.ac}`,
+              hpSteps: c.hpSteps,
+              hpLabel: labelParts.length > 0 ? labelParts.join(" · ") : undefined,
               conditionsText: conds || undefined,
               isPc: c.side === "pc",
             })
@@ -266,7 +328,10 @@ async function drainOverlayQueue(): Promise<void> {
           const hpLabel =
             c.currentHp !== undefined && c.maxHp !== undefined
               ? `${c.currentHp}/${c.maxHp}`
-              : c.statusLabel && c.statusLabel !== "Healthy"
+              : c.hpSteps === undefined &&
+                c.hpPercent === undefined &&
+                c.statusLabel &&
+                c.statusLabel !== "Healthy"
               ? c.statusLabel
               : undefined;
           itemsToAdd.push(
@@ -274,7 +339,8 @@ async function drainOverlayQueue(): Promise<void> {
               token: tok,
               dpi,
               isActiveTurn: c.id === snap.activeTurnCombatantId,
-              hpPercent: c.hpPercent,
+              hpPercent: c.hpSteps === undefined ? c.hpPercent : undefined,
+              hpSteps: c.hpSteps,
               hpLabel,
               conditionsText: conds || undefined,
               isPc: c.side === "pc",

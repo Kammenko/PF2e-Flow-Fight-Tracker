@@ -154,6 +154,9 @@ import { ConnectorDrawer } from "./features/connector/ConnectorDrawer";
 import {
   computeBattleDiffCommands,
   connectorStateToGmActiveBattle,
+  connectorStateToPlayerSnapshot,
+  diffConditionCommands,
+  toConnectorConditionKey,
 } from "./features/connector/adapter";
 import { useFogOfWar } from "./features/fog/useFogOfWar";
 import { FogDrawer } from "./features/fog/FogDrawer";
@@ -220,8 +223,6 @@ export function App() {
     }
   }, []);
   const connector = useBattleConnector({
-    isGm,
-    playerId: obr.playerId,
     isObrReady: obr.isReady,
   });
   const applyingFromConnectorRef = useRef<boolean>(false);
@@ -520,6 +521,7 @@ export function App() {
       if (
         !cur ||
         cur.status !== "active" ||
+        cur.id.startsWith("connector:") ||
         cur.visibility.autoApplyCombatOutcomes === false
       ) {
         return null;
@@ -726,6 +728,7 @@ export function App() {
 
     const unsubVitals = subscribePcVitalsPatch((patch) => {
       if (patch.senderPlayerId === obr.playerId) return;
+      if (connectorRef.current.isConnected) return;
       setCharacters((prev) => {
         let changed = false;
         const next = prev.map((c) => {
@@ -752,7 +755,13 @@ export function App() {
       });
       // Keep active battle PC combatant vitals synced when a player edits HP/conditions & re-broadcast BATTLE_SYNC
       setActiveBattle((prevBattle) => {
-        if (!prevBattle || prevBattle.status !== "active") return prevBattle;
+        if (
+          !prevBattle ||
+          prevBattle.status !== "active" ||
+          prevBattle.id.startsWith("connector:")
+        ) {
+          return prevBattle;
+        }
         let touched = false;
         const matchedSheet = latestRef.current.characters.find(
           (ch) => ch.characterKey === patch.characterKey
@@ -767,7 +776,8 @@ export function App() {
           return {
             ...c,
             currentHp: nextHp,
-            isDefeated: nextHp <= 0 && effectiveDying >= 4,
+            isDefeated:
+              nextHp !== undefined && nextHp <= 0 && effectiveDying >= 4,
             ...(patch.activeConditions !== undefined
               ? { activeConditions: patch.activeConditions }
               : {}),
@@ -781,28 +791,22 @@ export function App() {
         void localStore.saveActiveBattle(updated);
         if (isGm) {
           void broadcastBattleSync(buildPlayerBattleSnapshot(updated));
-          const conn = connectorRef.current;
-          if (conn.isConnected && updated.id.startsWith("connector:")) {
-            const fightId = updated.id.replace(/^connector:/, "");
-            const cmds = computeBattleDiffCommands(prevBattle, updated, fightId);
-            for (const cmd of cmds) {
-              void conn.sendCommand(cmd);
-            }
-          }
         }
         return updated;
       });
     });
 
     const unsubBattleSync = subscribeBattleSync((snapshot) => {
-      if (!isGm) {
+      if (!isGm && !connectorRef.current.isConnected) {
         setPlayerBattleSnapshot(snapshot);
       }
     });
 
     const unsubBattleSyncReq = subscribeBattleSyncRequest(() => {
       if (!isGm) return;
-      const snap = buildPlayerBattleSnapshot(latestRef.current.activeBattle);
+      const cur = latestRef.current.activeBattle;
+      if (cur?.id.startsWith("connector:")) return;
+      const snap = buildPlayerBattleSnapshot(cur);
       void broadcastBattleSync(snap);
     });
 
@@ -813,6 +817,7 @@ export function App() {
       pendingPlayerInitiativesRef.current[payload.characterKey] = initVal;
 
       const cur = latestRef.current.activeBattle;
+      if (cur?.id.startsWith("connector:")) return;
       if (cur && (cur.status === "prep" || cur.status === "active")) {
         const { battle: updated, matchedName } = applyPlayerInitiativeToBattle(cur, {
           characterKey: payload.characterKey,
@@ -833,7 +838,9 @@ export function App() {
     const unsubPlayerEndTurn = subscribePlayerEndTurn((payload) => {
       if (!isGm) return;
       const cur = latestRef.current.activeBattle;
-      if (!cur || cur.status !== "active") return;
+      if (!cur || cur.status !== "active" || cur.id.startsWith("connector:")) {
+        return;
+      }
       const active = cur.combatants[cur.activeTurnIndex];
       if (!active || active.side !== "pc") return;
       const matches =
@@ -1192,11 +1199,57 @@ export function App() {
 
   const handleUpdateCharacter = useCallback(
     (sheet: CharacterSheet) => {
+      const prevSheet = latestRef.current.characters.find(
+        (c) => c.characterKey === sheet.characterKey
+      );
       setCharacters((prev) =>
         prev.map((c) => (c.characterKey === sheet.characterKey ? sheet : c))
       );
       void localStore.saveCharacter(sheet);
       const normalizedConds = normalizeConditions(sheet.activeConditions);
+
+      // In Hub mode, players send their own PC mutations directly to Hub (never over OBR.broadcast).
+      const conn = connectorRef.current;
+      if (!isGm && conn.isConnected) {
+        const fs = conn.fightState;
+        if (fs && prevSheet) {
+          const myPc = fs.combatants.find(
+            (c) =>
+              c.kind === "pc" &&
+              (c.isOwnedByMe ||
+                (c.characterId &&
+                  (c.characterId === sheet.characterKey ||
+                    c.characterId === sheet.id)) ||
+                c.name.trim().toLowerCase() === sheet.name.trim().toLowerCase())
+          );
+          if (myPc) {
+            const hpDelta = Math.round(sheet.currentHp - prevSheet.currentHp);
+            if (hpDelta !== 0) {
+              void conn.sendCommand({
+                type: "APPLY_HP_DELTA",
+                fightId: fs.fightId,
+                combatantId: myPc.id,
+                delta: hpDelta,
+              });
+            }
+            const condCmds = diffConditionCommands(
+              fs.fightId,
+              myPc.id,
+              prevSheet.activeConditions,
+              normalizedConds
+            );
+            for (const cmd of condCmds) {
+              void conn.sendCommand(cmd);
+            }
+          }
+        }
+        return;
+      }
+
+      if (conn.isConnected && latestRef.current.activeBattle?.id.startsWith("connector:")) {
+        return;
+      }
+
       void broadcastPcVitalsPatch({
         characterKey: sheet.characterKey,
         senderPlayerId: obr.playerId,
@@ -1209,10 +1262,16 @@ export function App() {
         heroPoints: sheet.heroPoints ?? 1,
         updatedAt: Date.now(),
       });
-      // Mirror PC vitals edits into activeBattle and re-broadcast BATTLE_SYNC for GM
+      // Mirror PC vitals edits into activeBattle and re-broadcast BATTLE_SYNC for GM (standalone only)
       if (isGm) {
         setActiveBattle((prevBattle) => {
-          if (!prevBattle || prevBattle.status !== "active") return prevBattle;
+          if (
+            !prevBattle ||
+            prevBattle.status !== "active" ||
+            prevBattle.id.startsWith("connector:")
+          ) {
+            return prevBattle;
+          }
           let touched = false;
           const nextCombatants = prevBattle.combatants.map((c) => {
             if (c.side !== "pc" || c.characterKey !== sheet.characterKey) return c;
@@ -1352,29 +1411,6 @@ export function App() {
         }
       }
       void broadcastCombatEvent(finalEvent);
-
-      const conn = connectorRef.current;
-      if (
-        conn.isConnected &&
-        conn.me?.capabilities.supportsCombatLog &&
-        conn.selectedFightId
-      ) {
-        void conn.sendCommand({
-          type: "LOG_COMBAT_EVENT",
-          fightId: conn.selectedFightId,
-          event: {
-            actorName: finalEvent.actorName,
-            actionName: finalEvent.actionName,
-            targetName: finalEvent.targetName,
-            degree: finalEvent.degree,
-            damage: finalEvent.damage,
-            damageType: finalEvent.damageType,
-            conditions: finalEvent.conditions,
-            iwrNote: finalEvent.iwrSummary,
-            notes: finalEvent.notes,
-          },
-        });
-      }
     },
     [isGm, appendEventToActiveSession, turnEconomyByChar, resourcesMap]
   );
@@ -1406,6 +1442,7 @@ export function App() {
         isGm &&
         curBattle &&
         curBattle.status === "active" &&
+        !curBattle.id.startsWith("connector:") &&
         curBattle.visibility.autoApplyCombatOutcomes !== false &&
         outcomes.length > 0
       ) {
@@ -1766,13 +1803,19 @@ export function App() {
     (nextBattle: ActiveBattleState | null) => {
       const prevBattle = latestRef.current.activeBattle;
       let syncedBattle = nextBattle;
+      const touchesConnectorBattle = Boolean(
+        syncedBattle?.id.startsWith("connector:") ||
+          prevBattle?.id.startsWith("connector:")
+      );
 
-      // Sync any PC combatant vitals mutations back to CharacterSheet + PC_VITALS_PATCH
-      if (syncedBattle && isGm) {
+      // Sync any PC combatant vitals mutations back to CharacterSheet + PC_VITALS_PATCH (standalone only)
+      if (syncedBattle && isGm && !touchesConnectorBattle) {
         const curChars = latestRef.current.characters;
         const updatedCharsMap = new Map<string, CharacterSheet>();
         const normalizedCombatants = syncedBattle.combatants.map((c) => {
-          if (c.side !== "pc" || !c.characterKey) return c;
+          if (c.side !== "pc" || !c.characterKey || c.currentHp === undefined) {
+            return c;
+          }
           const existingSheet = curChars.find(
             (ch) => ch.characterKey === c.characterKey
           );
@@ -1828,9 +1871,13 @@ export function App() {
 
       setActiveBattle(syncedBattle);
       void localStore.saveActiveBattle(syncedBattle);
-      void broadcastBattleSync(buildPlayerBattleSnapshot(syncedBattle));
 
-      // Outbound 2-way sync (OBR -> Hub) when editing a connected fight
+      // Never re-broadcast Hub fight snapshots over OBR.broadcast; peers refetch directly on CONNECTOR_NUDGE.
+      if (!touchesConnectorBattle) {
+        void broadcastBattleSync(buildPlayerBattleSnapshot(syncedBattle));
+      }
+
+      // Outbound 2-way sync (OBR -> Hub) when GM edits a connected fight
       const conn = connectorRef.current;
       if (
         !applyingFromConnectorRef.current &&
@@ -1859,6 +1906,21 @@ export function App() {
     [isGm, obr.playerId]
   );
   persistAndSyncBattleRef.current = persistAndSyncBattle;
+
+  // Clear any saved Hub fight copy when disconnected
+  useEffect(() => {
+    if (connector.isConnected) return;
+    if (latestRef.current.activeBattle?.id.startsWith("connector:")) {
+      applyingFromConnectorRef.current = true;
+      persistAndSyncBattleRef.current(null);
+      applyingFromConnectorRef.current = false;
+      setActiveNpcCombatantId(null);
+      void clearBattleOverlays();
+    }
+    setPlayerBattleSnapshot((prev) =>
+      prev?.battleId?.startsWith("connector:") ? null : prev
+    );
+  }, [connector.isConnected]);
 
   // Inbound 2-way sync (Hub -> OBR) for GM when connected via Battle Connector
   useEffect(() => {
@@ -1895,6 +1957,52 @@ export function App() {
     connector.placements,
     connector.statblockTemplates,
   ]);
+
+  // Inbound sync (Hub -> OBR) for connected Players (direct per-user token, no GM relay)
+  useEffect(() => {
+    if (isGm || !connector.isConnected) return;
+    const snap = connectorStateToPlayerSnapshot(connector.fightState, {
+      placements: connector.placements,
+      characters: latestRef.current.characters,
+    });
+    setPlayerBattleSnapshot(snap);
+
+    const myPc = connector.fightState?.combatants.find(
+      (c) => c.kind === "pc" && c.isOwnedByMe
+    );
+    if (!myPc) return;
+
+    setCharacters((prev) => {
+      let changed = false;
+      const next = prev.map((ch) => {
+        const matches =
+          (myPc.characterId &&
+            (ch.characterKey === myPc.characterId || ch.id === myPc.characterId)) ||
+          ch.name.trim().toLowerCase() === myPc.name.trim().toLowerCase();
+        if (!matches) return ch;
+        const nextHp = typeof myPc.hp === "number" ? myPc.hp : ch.currentHp;
+        const nextConds = normalizeConditions(
+          Object.entries(myPc.conditions ?? {}).map(([name, value]) => ({
+            name,
+            ...(typeof value === "number" ? { value } : {}),
+          }))
+        );
+        const condsChanged =
+          JSON.stringify(normalizeConditions(ch.activeConditions)) !==
+          JSON.stringify(nextConds);
+        if (nextHp === ch.currentHp && !condsChanged) return ch;
+        changed = true;
+        const updated: CharacterSheet = {
+          ...ch,
+          currentHp: nextHp,
+          activeConditions: nextConds,
+        };
+        void localStore.saveCharacter(updated);
+        return updated;
+      });
+      return changed ? next : prev;
+    });
+  }, [isGm, connector.isConnected, connector.fightState, connector.placements]);
 
   const handleSaveTemplate = useCallback((tpl: MonsterTemplate) => {
     setMonsterTemplates((prev) => {
@@ -1984,7 +2092,13 @@ export function App() {
     if (!cur || cur.status !== "prep") return;
     if (cur.id.startsWith("connector:") && connectorRef.current.isConnected) {
       const fightId = cur.id.replace(/^connector:/, "");
-      void connectorRef.current.sendCommand({ type: "BEGIN_COMBAT", fightId });
+      void connectorRef.current
+        .sendCommand({ type: "BEGIN_COMBAT", fightId })
+        .then((res) => {
+          if (!res.ok) {
+            setUndoToast(`Hub refused Begin Combat: ${res.error ?? res.code ?? "Error"}`);
+          }
+        });
       setUndoToast(`Starting Round 1 on ${connectorRef.current.me?.serverName ?? "Hub"}...`);
       return;
     }
@@ -2000,7 +2114,13 @@ export function App() {
     if (!cur) return;
     if (cur.id.startsWith("connector:") && connectorRef.current.isConnected) {
       const fightId = cur.id.replace(/^connector:/, "");
-      void connectorRef.current.sendCommand({ type: "END_BATTLE", fightId });
+      void connectorRef.current
+        .sendCommand({ type: "END_BATTLE", fightId })
+        .then((res) => {
+          if (!res.ok) {
+            setUndoToast(`Hub refused End Battle: ${res.error ?? res.code ?? "Error"}`);
+          }
+        });
       setActiveNpcCombatantId(null);
       void clearBattleOverlays();
       return;
@@ -2020,14 +2140,30 @@ export function App() {
       const cur = latestRef.current.activeBattle;
       if (!cur || cur.status !== "active") return;
       if (cur.id.startsWith("connector:") && connectorRef.current.isConnected) {
-        const fightId = cur.id.replace(/^connector:/, "");
-        const currentCombatant = cur.combatants[cur.activeTurnIndex];
-        void connectorRef.current.sendCommand({
-          type: "ADVANCE_TURN",
-          fightId,
-          delta,
-          expectedCurrentId: currentCombatant?.externalId ?? currentCombatant?.id,
-          expectedRound: cur.round,
+        const fs = connectorRef.current.fightState;
+        if (!fs) return;
+        const fightId = fs.fightId;
+        const cmd =
+          fs.hiddenTurn || fs.currentCombatantId === null
+            ? {
+                type: "ADVANCE_TURN" as const,
+                fightId,
+                delta,
+                expectedCurrentId: null,
+                expectedVersion: fs.version,
+              }
+            : {
+                type: "ADVANCE_TURN" as const,
+                fightId,
+                delta,
+                expectedCurrentId: fs.currentCombatantId,
+                expectedRound: fs.round,
+                expectedVersion: fs.version,
+              };
+        void connectorRef.current.sendCommand(cmd).then((res) => {
+          if (!res.ok) {
+            setUndoToast(`Turn sync: ${res.error ?? res.code ?? "Stale turn"}`);
+          }
         });
         return;
       }
@@ -2067,14 +2203,98 @@ export function App() {
 
   const handleRollNpcInit = useCallback(() => {
     const cur = latestRef.current.activeBattle;
-    if (!cur) return;
-    if (cur.id.startsWith("connector:") && connectorRef.current.isConnected) {
-      const fightId = cur.id.replace(/^connector:/, "");
-      void connectorRef.current.sendCommand({ type: "ROLL_INITIATIVE", fightId });
-      return;
-    }
+    if (!cur || cur.id.startsWith("connector:")) return;
     persistAndSyncBattle(rollNpcInitiatives(cur));
   }, [persistAndSyncBattle]);
+
+  const handleApplyCombatantHpDelta = useCallback(
+    (combatantId: string, delta: number) => {
+      const conn = connectorRef.current;
+      const fs = conn.fightState;
+      if (!conn.isConnected || !fs || !Number.isFinite(delta) || delta === 0) {
+        return;
+      }
+      void conn
+        .sendCommand({
+          type: "APPLY_HP_DELTA",
+          fightId: fs.fightId,
+          combatantId,
+          delta: Math.round(delta),
+        })
+        .then((res) => {
+          if (!res.ok) {
+            setUndoToast(`Hub HP error: ${res.error ?? res.code ?? "Failed"}`);
+          }
+        });
+    },
+    []
+  );
+
+  const handleSetPlayerTempHp = useCallback(
+    (combatantId: string, tempHp: number) => {
+      const conn = connectorRef.current;
+      const fs = conn.fightState;
+      if (!conn.isConnected || !fs || !Number.isFinite(tempHp) || tempHp < 0) {
+        return;
+      }
+      void conn
+        .sendCommand({
+          type: "SET_TEMP_HP",
+          fightId: fs.fightId,
+          combatantId,
+          tempHp: Math.max(0, Math.round(tempHp)),
+        })
+        .then((res) => {
+          if (!res.ok) {
+            setUndoToast(`Hub Temp HP error: ${res.error ?? res.code ?? "Failed"}`);
+          }
+        });
+    },
+    []
+  );
+
+  const handleSetCombatantCondition = useCallback(
+    (combatantId: string, name: string, value?: number | null) => {
+      const conn = connectorRef.current;
+      const fs = conn.fightState;
+      if (!conn.isConnected || !fs) return;
+      void conn
+        .sendCommand({
+          type: "SET_CONDITION",
+          fightId: fs.fightId,
+          combatantId,
+          name: toConnectorConditionKey(name),
+          value: value ?? null,
+        })
+        .then((res) => {
+          if (!res.ok) {
+            setUndoToast(`Hub condition error: ${res.error ?? res.code ?? "Failed"}`);
+          }
+        });
+    },
+    []
+  );
+
+  const handleRemoveCombatantCondition = useCallback(
+    (combatantId: string, name: string) => {
+      const conn = connectorRef.current;
+      const fs = conn.fightState;
+      if (!conn.isConnected || !fs) return;
+      void conn
+        .sendCommand({
+          type: "REMOVE_CONDITION",
+          fightId: fs.fightId,
+          combatantId,
+          name: toConnectorConditionKey(name),
+        })
+        .then((res) => {
+          if (!res.ok) {
+            setUndoToast(`Hub condition error: ${res.error ?? res.code ?? "Failed"}`);
+          }
+        });
+    },
+    []
+  );
 
   const handleSortInit = useCallback(() => {
     const cur = latestRef.current.activeBattle;
@@ -2606,6 +2826,35 @@ export function App() {
 
   const handleSubmitPlayerInitiative = useCallback(
     (characterKey: string, characterName: string, initiative: number) => {
+      const conn = connectorRef.current;
+      if (!isGm && conn.isConnected) {
+        const fs = conn.fightState;
+        if (!fs || fs.round !== 0) return;
+        const myPc = fs.combatants.find(
+          (c) =>
+            c.kind === "pc" &&
+            (c.isOwnedByMe ||
+              c.characterId === characterKey ||
+              c.name.trim().toLowerCase() === characterName.trim().toLowerCase())
+        );
+        if (!myPc) return;
+        void conn
+          .sendCommand({
+            type: "SUBMIT_INITIATIVE",
+            fightId: fs.fightId,
+            combatantId: myPc.id,
+            value: Math.round(initiative),
+          })
+          .then((res) => {
+            if (!res.ok) {
+              setUndoToast(
+                `Hub initiative error: ${res.error ?? res.code ?? "Failed"}`
+              );
+            }
+          });
+        return;
+      }
+
       void broadcastPlayerInitiativeSubmit({
         characterKey,
         characterName,
@@ -2614,11 +2863,19 @@ export function App() {
         submittedAt: Date.now(),
       });
     },
-    [obr.playerId]
+    [isGm, obr.playerId]
   );
 
   const handlePlayerEndTurnRelay = useCallback(() => {
     if (isGm || !activeCharacter) return;
+
+    const conn = connectorRef.current;
+    if (conn.isConnected) {
+      const fs = conn.fightState;
+      if (!fs || fs.canEndTurn !== true || !fs.currentCombatantId) {
+        return;
+      }
+    }
 
     // PF2e Fly rule: ending your turn airborne without taking a Fly action causes you to fall!
     if (activeCharacter.linkedTokenId) {
@@ -2656,6 +2913,24 @@ export function App() {
           terrainRef.current?.markFlyActionUsed(activeCharacter.linkedTokenId, false);
         }
       }
+    }
+
+    if (conn.isConnected) {
+      const fs = conn.fightState;
+      if (!fs || fs.canEndTurn !== true || !fs.currentCombatantId) return;
+      void conn
+        .sendCommand({
+          type: "END_TURN",
+          fightId: fs.fightId,
+          expectedCurrentId: fs.currentCombatantId,
+          expectedRound: fs.round,
+        })
+        .then((res) => {
+          if (!res.ok) {
+            setUndoToast(`End Turn sync: ${res.error ?? res.code ?? "Stale turn"}`);
+          }
+        });
+      return;
     }
 
     void broadcastPlayerEndTurn({
@@ -2886,23 +3161,27 @@ export function App() {
               ? "Reveal All"
               : "Fog"}
           </button>
-          {isGm && (
-            <button
-              type="button"
-              className={`btn btn-xs ${
-                connector.isConnected ? "btn-secondary" : "btn-ghost"
-              }`}
-              onClick={() => setConnectorOpen(true)}
-              title={
-                connector.isConnected
-                  ? `Connected to ${connector.me?.serverName ?? "Battle Connector"} (${connector.config.transport.toUpperCase()})`
-                  : "Connect GM Hub / external Battle Tracker"
-              }
-            >
-              <Plug size={12} />{" "}
-              {connector.isConnected ? "Hub Live" : "Connect"}
-            </button>
-          )}
+          <button
+            type="button"
+            className={`btn btn-xs ${
+              connector.isConnected ? "btn-secondary" : "btn-ghost"
+            }`}
+            onClick={() => setConnectorOpen(true)}
+            title={
+              connector.isConnected
+                ? `Connected to ${connector.me?.serverName ?? "Battle Connector"} (${connector.config.transport.toUpperCase()})`
+                : connector.error
+                ? `Hub error: ${connector.error}`
+                : "Connect your personal Party Hub / Battle Tracker token"
+            }
+          >
+            <Plug size={12} />{" "}
+            {connector.isConnected
+              ? "Hub Live"
+              : connector.status === "error"
+              ? "Hub Error"
+              : "Connect"}
+          </button>
           <button
             type="button"
             className="btn btn-ghost btn-xs"
@@ -3230,23 +3509,37 @@ export function App() {
             onToggleCombatantHidden={handleToggleCombatantHidden}
             onAddMonsterToLiveBattle={handleAddMonsterToLiveBattle}
             onSubmitPlayerInitiative={!isGm ? handleSubmitPlayerInitiative : undefined}
+            isHubMode={connector.isConnected}
+            onApplyCombatantHpDelta={
+              connector.isConnected ? handleApplyCombatantHpDelta : undefined
+            }
+            onSetPlayerTempHp={
+              !isGm && connector.isConnected ? handleSetPlayerTempHp : undefined
+            }
+            onSetCombatantCondition={
+              connector.isConnected ? handleSetCombatantCondition : undefined
+            }
+            onRemoveCombatantCondition={
+              connector.isConnected ? handleRemoveCombatantCondition : undefined
+            }
+            onPlayerEndTurn={!isGm ? handlePlayerEndTurnRelay : undefined}
             onOpenBattleConsole={
-              isGm && isBattleRealtimeConfigured()
+              isGm && !connector.isConnected && isBattleRealtimeConfigured()
                 ? handleOpenBattleConsole
                 : undefined
             }
             onRotateConsoleKey={
-              isGm && isBattleRealtimeConfigured()
+              isGm && !connector.isConnected && isBattleRealtimeConfigured()
                 ? handleRotateConsoleKey
                 : undefined
             }
             hubRoomId={
-              isGm && isBattleRealtimeConfigured()
+              isGm && !connector.isConnected && isBattleRealtimeConfigured()
                 ? effectiveBridgeRoomId
                 : undefined
             }
             hubSecret={
-              isGm && isBattleRealtimeConfigured()
+              isGm && !connector.isConnected && isBattleRealtimeConfigured()
                 ? effectiveBridgeSecret
                 : undefined
             }
@@ -3322,11 +3615,16 @@ export function App() {
                 : undefined
             }
             serverTicksFrightened={Boolean(
-              isGm &&
-                connector.isConnected &&
+              connector.isConnected &&
                 connector.me?.capabilities.serverTicksFrightened
             )}
             onConnectorEndTurn={handlePlayerEndTurnRelay}
+            endTurnDisabled={Boolean(
+              !isGm &&
+                connector.isConnected &&
+                connector.fightState?.canEndTurn !== true
+            )}
+            endTurnDisabledReason="Waiting for your turn on Hub"
           />
         )}
 
@@ -3416,7 +3714,7 @@ export function App() {
         />
       )}
 
-      {isGm && connectorOpen && (
+      {connectorOpen && (
         <ConnectorDrawer
           connector={connector}
           isGm={isGm}

@@ -513,10 +513,13 @@ export interface BattleCombatant {
   tokenSnapshot?: TokenSnapshot;
   initiative: number | null;
   initiativeBonus: number;
-  ac: number;
-  maxHp: number;
-  currentHp: number;
+  ac?: number;
+  maxHp?: number;
+  currentHp?: number;
   tempHp?: number;
+  hpPercent?: number;
+  hpSteps?: 0 | 1 | 2 | 3 | 4;
+  hpWords?: string;
   fortitude?: number;
   reflex?: number;
   will?: number;
@@ -525,7 +528,7 @@ export interface BattleCombatant {
   isHiddenFromPlayers: boolean;
   revealName?: boolean;
   revealAc?: boolean;
-  hpView?: "none" | "bar" | "words" | "full";
+  hpView?: "none" | "bar" | "steps" | "words" | "full";
   isDefeated: boolean;
   expendedAbilityUses?: Record<string, number>;
 }
@@ -538,6 +541,7 @@ export interface ActiveBattleState {
   status: "prep" | "active" | "ended";
   round: number;
   activeTurnIndex: number;
+  hiddenTurn?: boolean;
   combatants: BattleCombatant[];
   visibility: BattleVisibilitySettings;
   updatedAt: number;
@@ -557,6 +561,7 @@ export interface PlayerBattleCombatantView {
   maxHp?: number;
   tempHp?: number;
   hpPercent?: number;
+  hpSteps?: 0 | 1 | 2 | 3 | 4;
   statusLabel?:
     | "Healthy"
     | "Wounded"
@@ -580,6 +585,7 @@ export interface PlayerBattleSnapshot {
   name?: string;
   round?: number;
   activeTurnCombatantId?: string;
+  canEndTurn?: boolean;
   showMapOverlays?: boolean;
   playerMonsterHp?: PlayerHpVisibility;
   combatants: PlayerBattleCombatantView[];

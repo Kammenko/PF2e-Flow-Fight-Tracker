@@ -188,14 +188,18 @@ export function applyHubUpdateCombatant(
     if (c.id !== target.id) return c;
     const maxHp =
       patch.maxHp !== undefined
-        ? Math.max(1, safeFiniteInt(patch.maxHp, c.maxHp))
+        ? Math.max(1, safeFiniteInt(patch.maxHp, c.maxHp ?? 20))
         : c.maxHp;
     const currentHp =
-      patch.currentHp !== undefined
-        ? Math.max(0, Math.min(maxHp, safeFiniteInt(patch.currentHp, c.currentHp)))
-        : Math.min(maxHp, c.currentHp);
+      patch.currentHp !== undefined && maxHp !== undefined
+        ? Math.max(0, Math.min(maxHp, safeFiniteInt(patch.currentHp, c.currentHp ?? maxHp)))
+        : patch.currentHp !== undefined
+        ? Math.max(0, safeFiniteInt(patch.currentHp, c.currentHp ?? 0))
+        : maxHp !== undefined && c.currentHp !== undefined
+        ? Math.min(maxHp, c.currentHp)
+        : c.currentHp;
     const ac =
-      patch.ac !== undefined ? Math.max(1, safeFiniteInt(patch.ac, c.ac)) : c.ac;
+      patch.ac !== undefined ? Math.max(1, safeFiniteInt(patch.ac, c.ac ?? 15)) : c.ac;
     const initiative =
       patch.initiative === undefined
         ? c.initiative
@@ -222,7 +226,7 @@ export function applyHubUpdateCombatant(
       isDefeated:
         patch.isDefeated !== undefined
           ? Boolean(patch.isDefeated)
-          : c.side === "npc"
+          : c.side === "npc" && currentHp !== undefined
           ? currentHp <= 0
           : c.isDefeated,
     };

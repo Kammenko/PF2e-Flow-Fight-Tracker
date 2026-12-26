@@ -144,6 +144,8 @@ interface CombatActionPanelProps {
   }) => void;
   serverTicksFrightened?: boolean;
   onConnectorEndTurn?: () => Promise<void> | void;
+  endTurnDisabled?: boolean;
+  endTurnDisabledReason?: string;
 }
 
 function tokenToFootprint(token: TokenRef): TokenFootprint {
@@ -204,6 +206,8 @@ export function CombatActionPanel({
   onApplyOutcomeToBattle,
   serverTicksFrightened = false,
   onConnectorEndTurn,
+  endTurnDisabled = false,
+  endTurnDisabledReason,
 }: CombatActionPanelProps) {
   const [mode, setMode] = useState<ActionMode>("weapon");
 
@@ -888,6 +892,7 @@ export function CombatActionPanel({
   };
 
   const handleEndTurn = () => {
+    if (endTurnDisabled) return;
     onUpdateTurnEconomy(() => createFreshTurnEconomy());
     if (!activeCharacter) return;
 
@@ -1087,8 +1092,13 @@ export function CombatActionPanel({
           <button
             type="button"
             className="btn btn-secondary btn-xs"
+            disabled={endTurnDisabled}
             onClick={handleEndTurn}
-            title="Reset action pips/MAP, tick Frightened & durations, clear Shield Raised, and check Persistent Damage"
+            title={
+              endTurnDisabled
+                ? endTurnDisabledReason || "It is not your turn."
+                : "Reset action pips/MAP, tick Frightened & durations, clear Shield Raised, and check Persistent Damage"
+            }
           >
             <RotateCcw size={11} /> End Turn
           </button>

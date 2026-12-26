@@ -467,9 +467,10 @@ export function resolveAutoOutcomeForCombatant(params: {
         matchedNotes: [],
       };
 
-  const nextHp = hasRawDmg
-    ? Math.max(0, combatant.currentHp - iwr.finalDamage)
-    : combatant.currentHp;
+  const nextHp =
+    hasRawDmg && combatant.currentHp !== undefined
+      ? Math.max(0, combatant.currentHp - iwr.finalDamage)
+      : combatant.currentHp;
 
   const { next: nextConds, addedLabels: addedConditions } =
     mergeCombatantConditions(combatant.activeConditions, params.conditions ?? []);
@@ -483,7 +484,10 @@ export function resolveAutoOutcomeForCombatant(params: {
   const updatedCombatant: BattleCombatant = {
     ...combatant,
     currentHp: nextHp,
-    isDefeated: combatant.side === "npc" ? nextHp <= 0 : combatant.isDefeated,
+    isDefeated:
+      combatant.side === "npc" && nextHp !== undefined
+        ? nextHp <= 0
+        : combatant.isDefeated,
     activeConditions: nextConds,
     persistentDamage: nextPersistent,
   };

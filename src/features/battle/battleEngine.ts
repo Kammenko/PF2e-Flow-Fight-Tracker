@@ -210,9 +210,9 @@ function tickCombatantEndTurn(c: BattleCombatant): BattleCombatant {
     ancestry: "",
     className: "",
     level: 0,
-    ac: c.ac,
-    maxHp: c.maxHp,
-    currentHp: c.currentHp,
+    ac: c.ac ?? 0,
+    maxHp: c.maxHp ?? 0,
+    currentHp: c.currentHp ?? 0,
     focusPointsMax: 0,
     weapons: [],
     spellCasters: [],
@@ -234,9 +234,9 @@ function clearCombatantStartTurn(c: BattleCombatant): BattleCombatant {
     ancestry: "",
     className: "",
     level: 0,
-    ac: c.ac,
-    maxHp: c.maxHp,
-    currentHp: c.currentHp,
+    ac: c.ac ?? 0,
+    maxHp: c.maxHp ?? 0,
+    currentHp: c.currentHp ?? 0,
     focusPointsMax: 0,
     weapons: [],
     spellCasters: [],
@@ -381,9 +381,9 @@ export function monsterToCharacterSheet(
     ancestry: template.traits.slice(0, 2).join(" ") || "Creature",
     className: `Monster Lv ${template.level}`,
     level: template.level,
-    ac: combatant.ac,
-    maxHp: combatant.maxHp,
-    currentHp: combatant.currentHp,
+    ac: combatant.ac ?? template.ac,
+    maxHp: combatant.maxHp ?? template.maxHp,
+    currentHp: combatant.currentHp ?? template.maxHp,
     focusPointsMax: 0,
     weapons,
     spellCasters,
@@ -428,10 +428,12 @@ export function buildPlayerBattleSnapshot(
     const pcOnly: PlayerBattleCombatantView[] = battle.combatants
       .filter((c) => c.side === "pc")
       .map((c) => {
+        const hasExactHp =
+          c.currentHp !== undefined && c.maxHp !== undefined;
         const pct =
-          c.maxHp > 0
-            ? Math.max(0, Math.min(100, Math.round((c.currentHp / c.maxHp) * 100)))
-            : 0;
+          hasExactHp && c.maxHp! > 0
+            ? Math.max(0, Math.min(100, Math.round((c.currentHp! / c.maxHp!) * 100)))
+            : undefined;
         return {
           id: c.id,
           side: "pc",
@@ -443,9 +445,13 @@ export function buildPlayerBattleSnapshot(
           currentHp: c.currentHp,
           maxHp: c.maxHp,
           hpPercent: pct,
-          statusLabel: deriveStatusLabel(c.currentHp, c.maxHp, c.isDefeated),
+          hpSteps: c.hpSteps,
+          statusLabel: hasExactHp
+            ? deriveStatusLabel(c.currentHp!, c.maxHp!, c.isDefeated)
+            : (c.hpWords as PlayerBattleCombatantView["statusLabel"]),
           activeConditions: c.activeConditions as ConditionEntry[],
-          isDefeated: c.isDefeated || c.currentHp <= 0,
+          isDefeated:
+            c.isDefeated || (c.currentHp !== undefined && c.currentHp <= 0),
         };
       });
 
@@ -481,8 +487,13 @@ export function buildPlayerBattleSnapshot(
   let unrevealedHazardNum = 0;
 
   const mapped: PlayerBattleCombatantView[] = visibleCombatants.map((c) => {
+    const hasExactHp = c.currentHp !== undefined && c.maxHp !== undefined;
     const pct =
-      c.maxHp > 0 ? Math.max(0, Math.min(100, Math.round((c.currentHp / c.maxHp) * 100))) : 0;
+      hasExactHp && c.maxHp! > 0
+        ? Math.max(0, Math.min(100, Math.round((c.currentHp! / c.maxHp!) * 100)))
+        : c.hpPercent;
+    const isDefeated =
+      c.isDefeated || (c.currentHp !== undefined && c.currentHp <= 0);
 
     let displayName = c.name;
     if (c.side !== "pc" && c.revealName === false) {
@@ -506,7 +517,7 @@ export function buildPlayerBattleSnapshot(
       initiative:
         isConnectorBattle && c.side !== "pc" ? null : c.initiative,
       activeConditions: c.activeConditions as ConditionEntry[],
-      isDefeated: c.isDefeated || c.currentHp <= 0,
+      isDefeated,
     };
 
     if (c.side === "pc") {
@@ -517,11 +528,15 @@ export function buildPlayerBattleSnapshot(
         maxHp: c.maxHp,
         tempHp: c.tempHp,
         hpPercent: pct,
-        statusLabel: deriveStatusLabel(c.currentHp, c.maxHp, base.isDefeated),
+        hpSteps: c.hpSteps,
+        statusLabel: hasExactHp
+          ? deriveStatusLabel(c.currentHp!, c.maxHp!, base.isDefeated)
+          : (c.hpWords as PlayerBattleCombatantView["statusLabel"]),
       };
     }
 
-    const withOptionalAc = c.revealAc ? { ...base, ac: c.ac } : base;
+    const withOptionalAc =
+      c.revealAc === true && c.ac !== undefined ? { ...base, ac: c.ac } : base;
 
     // Respect per-combatant Hub hpView when provided
     if (c.hpView !== undefined) {
@@ -532,7 +547,9 @@ export function buildPlayerBattleSnapshot(
           maxHp: c.maxHp,
           tempHp: c.tempHp,
           hpPercent: pct,
-          statusLabel: deriveStatusLabel(c.currentHp, c.maxHp, base.isDefeated),
+          statusLabel: hasExactHp
+            ? deriveStatusLabel(c.currentHp!, c.maxHp!, base.isDefeated)
+            : (c.hpWords as PlayerBattleCombatantView["statusLabel"]),
         };
       }
       if (c.hpView === "bar") {
@@ -541,23 +558,31 @@ export function buildPlayerBattleSnapshot(
           hpPercent: pct,
         };
       }
+      if (c.hpView === "steps") {
+        return {
+          ...withOptionalAc,
+          hpSteps: c.hpSteps,
+        };
+      }
       if (c.hpView === "words") {
         return {
           ...withOptionalAc,
-          statusLabel: deriveStatusLabel(c.currentHp, c.maxHp, base.isDefeated),
+          statusLabel: hasExactHp
+            ? deriveStatusLabel(c.currentHp!, c.maxHp!, base.isDefeated)
+            : (c.hpWords as PlayerBattleCombatantView["statusLabel"]),
         };
       }
       return withOptionalAc;
     }
 
     // Local battle NPC HP filtering per GM visibility setting
-    if (battle.visibility.playerMonsterHp === "exact") {
+    if (battle.visibility.playerMonsterHp === "exact" && hasExactHp) {
       return {
         ...withOptionalAc,
         currentHp: c.currentHp,
         maxHp: c.maxHp,
         hpPercent: pct,
-        statusLabel: deriveStatusLabel(c.currentHp, c.maxHp, base.isDefeated),
+        statusLabel: deriveStatusLabel(c.currentHp!, c.maxHp!, base.isDefeated),
       };
     }
 
@@ -565,7 +590,9 @@ export function buildPlayerBattleSnapshot(
       return {
         ...withOptionalAc,
         hpPercent: pct,
-        statusLabel: deriveStatusLabel(c.currentHp, c.maxHp, base.isDefeated),
+        statusLabel: hasExactHp
+          ? deriveStatusLabel(c.currentHp!, c.maxHp!, base.isDefeated)
+          : (c.hpWords as PlayerBattleCombatantView["statusLabel"]),
       };
     }
 

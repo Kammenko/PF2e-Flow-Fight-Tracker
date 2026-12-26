@@ -73,6 +73,56 @@ interface BattleTrackerPanelProps {
   hubRoomId?: string;
   hubSecret?: string;
   isConsoleMode?: boolean;
+  isHubMode?: boolean;
+  onApplyCombatantHpDelta?: (combatantId: string, delta: number) => void;
+  onSetPlayerTempHp?: (combatantId: string, tempHp: number) => void;
+  onSetCombatantCondition?: (
+    combatantId: string,
+    name: string,
+    value?: number | null
+  ) => void;
+  onRemoveCombatantCondition?: (combatantId: string, name: string) => void;
+  onPlayerEndTurn?: () => void;
+}
+
+const HP_STEP_LABELS = ["Down", "Near death", "Bloodied", "Hurt", "Unhurt"] as const;
+
+function HpStepBar({
+  steps,
+  side,
+}: {
+  steps: 0 | 1 | 2 | 3 | 4;
+  side: "pc" | "npc";
+}) {
+  const clamped = Math.max(0, Math.min(4, Math.round(steps))) as
+    | 0
+    | 1
+    | 2
+    | 3
+    | 4;
+  const fillClass =
+    clamped <= 1
+      ? "hp-bar-crit"
+      : clamped === 2
+      ? "hp-bar-bloodied"
+      : side === "pc"
+      ? "hp-bar-pc"
+      : "hp-bar-npc";
+
+  return (
+    <div
+      className="hp-steps-track"
+      role="img"
+      aria-label={`HP status: ${HP_STEP_LABELS[clamped]}`}
+    >
+      {[1, 2, 3, 4].map((seg) => (
+        <span
+          key={seg}
+          className={`hp-step-seg ${seg <= clamped ? fillClass : ""}`}
+        />
+      ))}
+    </div>
+  );
 }
 
 const HP_MODE_LABELS: Record<PlayerHpVisibility, string> = {
@@ -115,6 +165,12 @@ export function BattleTrackerPanel({
   hubRoomId,
   hubSecret,
   isConsoleMode = false,
+  isHubMode = false,
+  onApplyCombatantHpDelta,
+  onSetPlayerTempHp,
+  onSetCombatantCondition,
+  onRemoveCombatantCondition,
+  onPlayerEndTurn,
 }: BattleTrackerPanelProps) {
   const [subTab, setSubTab] = useState<BattleSubTab>(
     activeBattle && (activeBattle.status === "prep" || activeBattle.status === "active")
@@ -125,9 +181,38 @@ export function BattleTrackerPanel({
   const [quickMonsterId, setQuickMonsterId] = useState<string>("");
   const [editingCondId, setEditingCondId] = useState<string | null>(null);
   const [quickCondText, setQuickCondText] = useState<string>("");
+  const [hpDeltaDrafts, setHpDeltaDrafts] = useState<Record<string, string>>({});
+  const [tempHpDrafts, setTempHpDrafts] = useState<Record<string, string>>({});
   const [hubDrawerOpen, setHubDrawerOpen] = useState(false);
   const [playerInitDrafts, setPlayerInitDrafts] = useState<Record<string, string>>({});
   const [playerInitSent, setPlayerInitSent] = useState<Record<string, number>>({});
+
+  const submitCustomHpDelta = (combatantId: string) => {
+    if (!onApplyCombatantHpDelta) return;
+    const raw = (hpDeltaDrafts[combatantId] ?? "").trim();
+    const parsed = Number(raw);
+    if (!raw || !Number.isFinite(parsed) || parsed === 0) return;
+    onApplyCombatantHpDelta(combatantId, Math.round(parsed));
+    setHpDeltaDrafts((prev) => ({ ...prev, [combatantId]: "" }));
+  };
+
+  const submitTempHp = (combatantId: string) => {
+    if (!onSetPlayerTempHp) return;
+    const raw = (tempHpDrafts[combatantId] ?? "").trim();
+    const parsed = Number(raw);
+    if (!raw || !Number.isFinite(parsed) || parsed < 0) return;
+    onSetPlayerTempHp(combatantId, Math.max(0, Math.round(parsed)));
+    setTempHpDrafts((prev) => ({ ...prev, [combatantId]: "" }));
+  };
+
+  const submitHubCondition = (combatantId: string) => {
+    if (!onSetCombatantCondition) return;
+    const entry = parseConditionString(quickCondText);
+    if (!entry) return;
+    onSetCombatantCondition(combatantId, entry.name, entry.value ?? null);
+    setQuickCondText("");
+    setEditingCondId(null);
+  };
 
   const allTemplates = useMemo(() => {
     void catalogVersion;
@@ -141,6 +226,9 @@ export function BattleTrackerPanel({
 
   // ---------- PLAYER VIEW ----------
   if (!isGm) {
+    const effectivePlayerHubMode = Boolean(
+      isHubMode || playerSnapshot?.battleId?.startsWith("connector:")
+    );
     const primaryPlayerSheets = characters.filter(
       (c) => (c.sheetKind ?? "character") === "character"
     );
@@ -160,21 +248,31 @@ export function BattleTrackerPanel({
 
     const renderPlayerInitCard = () => {
       if (!onSubmitPlayerInitiative || initiativeSheets.length === 0) return null;
+      // On Hub, SUBMIT_INITIATIVE is only permitted while round === 0 (initiative phase).
+      if (effectivePlayerHubMode && playerSnapshot?.phase !== "initiative") {
+        return null;
+      }
       return (
         <section className="card">
           <div className="card-header">
             <h3 className="card-title">
               <Dices size={14} /> Your Initiative
             </h3>
-            <span className="row-sub">Roll IRL &amp; send to GM</span>
+            <span className="row-sub">
+              {effectivePlayerHubMode
+                ? "Roll IRL & send to Hub"
+                : "Roll IRL & send to GM"}
+            </span>
           </div>
           <div className="stack-xs">
             {initiativeSheets.map((sheet) => {
-              const liveEntry = playerSnapshot?.combatants.find(
-                (c) =>
-                  c.side === "pc" &&
-                  c.name.trim().toLowerCase() === sheet.name.trim().toLowerCase()
-              );
+              const liveEntry =
+                playerSnapshot?.combatants.find((c) => c.isOwnedByMe) ??
+                playerSnapshot?.combatants.find(
+                  (c) =>
+                    c.side === "pc" &&
+                    c.name.trim().toLowerCase() === sheet.name.trim().toLowerCase()
+                );
               const syncedVal = liveEntry?.initiative ?? playerInitSent[sheet.characterKey];
               const draftVal =
                 playerInitDrafts[sheet.characterKey] ??
@@ -294,12 +392,16 @@ export function BattleTrackerPanel({
           <div className="empty-state">
             <Swords size={20} style={{ marginBottom: 6, opacity: 0.7 }} />
             <div>
-              {playerSnapshot?.name
+              {effectivePlayerHubMode
+                ? "No active battle on Hub yet."
+                : playerSnapshot?.name
                 ? `${playerSnapshot.name} (Round ${playerSnapshot.round ?? 1}) — Initiative order is currently hidden by the GM.`
                 : "No active battle yet."}
             </div>
             <div className="row-sub" style={{ marginTop: 4 }}>
-              When your GM shares turn order, it appears here live.
+              {effectivePlayerHubMode
+                ? "When the GM toggles Show to players on Hub, it appears here live."
+                : "When your GM shares turn order, it appears here live."}
             </div>
           </div>
         </div>
@@ -312,14 +414,38 @@ export function BattleTrackerPanel({
         <section className="card">
           <div className="card-header">
             <h2 className="card-title">
-              <Swords size={15} /> {playerSnapshot.name}
+              <Swords size={15} /> {playerSnapshot.name || "Connected Battle"}
             </h2>
-            <span className="badge">Round {playerSnapshot.round ?? 1}</span>
+            <div className="btn-row">
+              <span className="badge">Round {playerSnapshot.round ?? 1}</span>
+              {effectivePlayerHubMode && onPlayerEndTurn && (
+                <button
+                  type="button"
+                  className="btn btn-primary btn-xs"
+                  disabled={playerSnapshot.canEndTurn !== true}
+                  onClick={onPlayerEndTurn}
+                  title={
+                    playerSnapshot.canEndTurn === true
+                      ? "End your turn on Hub"
+                      : "Waiting for your turn"
+                  }
+                >
+                  End Turn
+                </button>
+              )}
+            </div>
           </div>
 
           <div className="list-stack">
             {playerSnapshot.combatants.map((c) => {
               const isTurn = c.id === playerSnapshot.activeTurnCombatantId;
+              const isMyHubPc = effectivePlayerHubMode && c.isOwnedByMe === true;
+              const showStatusPill =
+                c.statusLabel &&
+                c.hpSteps === undefined &&
+                c.statusLabel !== "Healthy" &&
+                (effectivePlayerHubMode || c.statusLabel !== "Unhurt");
+
               return (
                 <div
                   key={c.id}
@@ -339,9 +465,7 @@ export function BattleTrackerPanel({
                           ? "PC"
                           : "NPC"}
                       </span>
-                      {c.statusLabel &&
-                        c.statusLabel !== "Healthy" &&
-                        c.statusLabel !== "Unhurt" && (
+                      {showStatusPill && (
                         <span
                           className={`pill ${
                             c.statusLabel === "Bloodied" ||
@@ -358,7 +482,9 @@ export function BattleTrackerPanel({
                       )}
                     </div>
 
-                    {c.hpPercent !== undefined && (
+                    {c.hpSteps !== undefined ? (
+                      <HpStepBar steps={c.hpSteps} side={c.side} />
+                    ) : c.hpPercent !== undefined ? (
                       <div className="hp-bar-track" style={{ marginTop: 4 }}>
                         <div
                           className={`hp-bar-fill ${
@@ -373,7 +499,7 @@ export function BattleTrackerPanel({
                           style={{ width: `${c.hpPercent}%` }}
                         />
                       </div>
-                    )}
+                    ) : null}
 
                     {(c.currentHp !== undefined && c.maxHp !== undefined) ||
                     c.ac !== undefined ? (
@@ -395,11 +521,149 @@ export function BattleTrackerPanel({
 
                     {c.activeConditions.length > 0 && (
                       <div className="condition-chip-row" style={{ marginTop: 4 }}>
-                        {c.activeConditions.map((cond) => (
-                          <span key={cond.name} className="cond-chip cond-chip-active">
-                            {formatCondition(cond)}
-                          </span>
-                        ))}
+                        {c.activeConditions.map((cond) =>
+                          isMyHubPc && onRemoveCombatantCondition ? (
+                            <button
+                              key={cond.name}
+                              type="button"
+                              className="cond-chip cond-chip-active"
+                              title="Click to remove condition"
+                              onClick={() => onRemoveCombatantCondition(c.id, cond.name)}
+                            >
+                              {formatCondition(cond)} ×
+                            </button>
+                          ) : (
+                            <span key={cond.name} className="cond-chip cond-chip-active">
+                              {formatCondition(cond)}
+                            </span>
+                          )
+                        )}
+                      </div>
+                    )}
+
+                    {isMyHubPc && (
+                      <div className="stack-xs" style={{ marginTop: 5 }}>
+                        <div className="btn-row" style={{ flexWrap: "wrap", gap: 4 }}>
+                          {onApplyCombatantHpDelta && (
+                            <>
+                              <button
+                                type="button"
+                                className="math-pill"
+                                onClick={() => onApplyCombatantHpDelta(c.id, -5)}
+                              >
+                                −5
+                              </button>
+                              <button
+                                type="button"
+                                className="math-pill"
+                                onClick={() => onApplyCombatantHpDelta(c.id, -1)}
+                              >
+                                −1
+                              </button>
+                              <button
+                                type="button"
+                                className="math-pill"
+                                onClick={() => onApplyCombatantHpDelta(c.id, 1)}
+                              >
+                                +1
+                              </button>
+                              <button
+                                type="button"
+                                className="math-pill"
+                                onClick={() => onApplyCombatantHpDelta(c.id, 5)}
+                              >
+                                +5
+                              </button>
+                              <input
+                                className="input input-xs"
+                                style={{ width: 62, flex: "0 0 62px" }}
+                                type="number"
+                                placeholder="Δ HP"
+                                aria-label={`HP delta for ${c.name}`}
+                                value={hpDeltaDrafts[c.id] ?? ""}
+                                onChange={(e) =>
+                                  setHpDeltaDrafts((prev) => ({
+                                    ...prev,
+                                    [c.id]: e.target.value,
+                                  }))
+                                }
+                                onKeyDown={(e) => {
+                                  if (e.key === "Enter") submitCustomHpDelta(c.id);
+                                }}
+                              />
+                              <button
+                                type="button"
+                                className="btn btn-secondary btn-xs"
+                                disabled={!(hpDeltaDrafts[c.id] ?? "").trim()}
+                                onClick={() => submitCustomHpDelta(c.id)}
+                              >
+                                Apply
+                              </button>
+                            </>
+                          )}
+                          {onSetCombatantCondition && (
+                            <button
+                              type="button"
+                              className="math-pill"
+                              onClick={() =>
+                                setEditingCondId((prev) => (prev === c.id ? null : c.id))
+                              }
+                            >
+                              +Cond
+                            </button>
+                          )}
+                        </div>
+                        {onSetPlayerTempHp && (
+                          <div className="inline-add-row">
+                            <input
+                              className="input input-xs"
+                              style={{ width: 78, flex: "0 0 78px" }}
+                              type="number"
+                              min={0}
+                              placeholder="Temp HP"
+                              aria-label={`Temp HP for ${c.name}`}
+                              value={tempHpDrafts[c.id] ?? ""}
+                              onChange={(e) =>
+                                setTempHpDrafts((prev) => ({
+                                  ...prev,
+                                  [c.id]: e.target.value,
+                                }))
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") submitTempHp(c.id);
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              disabled={!(tempHpDrafts[c.id] ?? "").trim()}
+                              onClick={() => submitTempHp(c.id)}
+                            >
+                              Set Temp
+                            </button>
+                          </div>
+                        )}
+                        {editingCondId === c.id && onSetCombatantCondition && (
+                          <div className="inline-add-row">
+                            <input
+                              className="input input-xs"
+                              placeholder="e.g. Prone, Frightened 2, Shield Raised"
+                              value={quickCondText}
+                              onChange={(e) => setQuickCondText(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") submitHubCondition(c.id);
+                              }}
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-primary btn-xs"
+                              onClick={() => submitHubCondition(c.id)}
+                            >
+                              Add
+                            </button>
+                          </div>
+                        )}
                       </div>
                     )}
                   </div>
@@ -413,6 +677,10 @@ export function BattleTrackerPanel({
   }
 
   // ---------- GM VIEW ----------
+  const effectiveGmHubMode = Boolean(
+    isHubMode || activeBattle?.id.startsWith("connector:")
+  );
+
   const updateVisibility = (patch: Partial<BattleVisibilitySettings>) => {
     if (!activeBattle) return;
     onUpdateBattle({
@@ -429,7 +697,7 @@ export function BattleTrackerPanel({
       combatants: activeBattle.combatants.map((c) => {
         if (c.id !== id) return c;
         const next = { ...c, ...patch };
-        if (patch.currentHp !== undefined) {
+        if (patch.currentHp !== undefined && next.maxHp !== undefined) {
           next.currentHp = Math.max(0, Math.min(next.maxHp, patch.currentHp));
           next.isDefeated = next.currentHp <= 0;
         }
@@ -481,19 +749,31 @@ export function BattleTrackerPanel({
         <section className="card">
           <div className="empty-state" style={{ padding: "18px 10px" }}>
             <Swords size={22} style={{ marginBottom: 6, opacity: 0.75 }} />
-            <div>Currently in Free Roam (no active battle).</div>
-            <div className="row-sub" style={{ marginTop: 4 }}>
-              Players are in Exploration Mode and cannot see battle tabs until you launch
-              an encounter from <strong>Planner</strong>.
+            <div>
+              {effectiveGmHubMode
+                ? "No shown fight on Hub."
+                : "Currently in Free Roam (no active battle)."}
             </div>
-            <button
-              type="button"
-              className="btn btn-primary btn-xs"
-              style={{ marginTop: 10 }}
-              onClick={() => setSubTab("planner")}
-            >
-              Open Encounter Planner
-            </button>
+            <div className="row-sub" style={{ marginTop: 4 }}>
+              {effectiveGmHubMode
+                ? "Toggle Show to players on an encounter in Hub and it will appear here automatically."
+                : (
+                    <>
+                      Players are in Exploration Mode and cannot see battle tabs until you launch
+                      an encounter from <strong>Planner</strong>.
+                    </>
+                  )}
+            </div>
+            {!effectiveGmHubMode && (
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                style={{ marginTop: 10 }}
+                onClick={() => setSubTab("planner")}
+              >
+                Open Encounter Planner
+              </button>
+            )}
           </div>
         </section>
       );
@@ -545,7 +825,7 @@ export function BattleTrackerPanel({
                   onClick={onEndBattle}
                   title="Cancel and return party to Free Roam"
                 >
-                  Cancel
+                  {effectiveGmHubMode ? "End Battle" : "Cancel"}
                 </button>
                 <button
                   type="button"
@@ -574,19 +854,44 @@ export function BattleTrackerPanel({
                 >
                   Next Turn <ChevronRight size={12} />
                 </button>
+                {effectiveGmHubMode && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    onClick={onEndBattle}
+                    title="End battle on Hub"
+                  >
+                    <Square size={10} /> End
+                  </button>
+                )}
               </div>
             )}
           </div>
 
-          {isInitPhase && (
-            <div className="row-sub" style={{ marginTop: -2 }}>
-              Players are prompted to enter their IRL Initiative right now (enemies stay
-              hidden until you click <strong>Begin Round 1</strong>).
+          {effectiveGmHubMode && activeBattle.hiddenTurn && (
+            <div className="reminder-banner reminder-banner-warn" role="status">
+              <span>
+                <strong>Hidden creature&apos;s turn</strong> — players see the
+                previous shown combatant. Click Next Turn when ready.
+              </span>
             </div>
           )}
 
-          {/* Automatic Initiative Setup Bar (disappears once everyone has an Initiative) */}
-          {missingInitCount > 0 && (
+          {isInitPhase && (
+            <div className="row-sub" style={{ marginTop: -2 }}>
+              {effectiveGmHubMode
+                ? "Players submit their own initiative directly to Hub. Click Begin Round 1 once everyone is ready."
+                : (
+                    <>
+                      Players are prompted to enter their IRL Initiative right now (enemies stay
+                      hidden until you click <strong>Begin Round 1</strong>).
+                    </>
+                  )}
+            </div>
+          )}
+
+          {/* Automatic Initiative Setup Bar (standalone only — Hub owns initiative) */}
+          {!effectiveGmHubMode && missingInitCount > 0 && (
             <div className="init-setup-bar">
               <span className="row-sub">
                 <Dices size={11} style={{ verticalAlign: "-2px", marginRight: 4 }} />
@@ -616,8 +921,9 @@ export function BattleTrackerPanel({
             </div>
           )}
 
-          {/* Collapsible GM Visibility, Initiative Tools & Reinforcements */}
-          <details className="disclosure disclosure-subtle">
+          {/* Collapsible GM Visibility, Initiative Tools & Reinforcements (standalone only) */}
+          {!effectiveGmHubMode && (
+            <details className="disclosure disclosure-subtle">
             <summary>
               <span className="disclosure-summary-main">
                 Controls &amp; Visibility
@@ -738,19 +1044,36 @@ export function BattleTrackerPanel({
               </div>
             </div>
           </details>
+          )}
         </section>
 
         {/* Grimoire-Style Live Combatant Rows */}
         <div className="list-stack">
           {activeBattle.combatants.map((c, idx) => {
-            const isTurn = idx === activeBattle.activeTurnIndex;
+            const isTurn =
+              !activeBattle.hiddenTurn && idx === activeBattle.activeTurnIndex;
             const isPiloted =
-              c.side === "npc" && activeNpcCombatantId === c.id;
+              !effectiveGmHubMode &&
+              c.side === "npc" &&
+              activeNpcCombatantId === c.id;
+            const hasExactHp =
+              c.currentHp !== undefined && c.maxHp !== undefined;
             const hpPct =
-              c.maxHp > 0
-                ? Math.max(0, Math.min(100, Math.round((c.currentHp / c.maxHp) * 100)))
-                : 0;
-            const bloodied = c.currentHp > 0 && hpPct <= 50;
+              hasExactHp && c.maxHp! > 0
+                ? Math.max(
+                    0,
+                    Math.min(100, Math.round((c.currentHp! / c.maxHp!) * 100))
+                  )
+                : c.hpSteps === undefined
+                ? c.hpPercent
+                : undefined;
+            const bloodied =
+              hasExactHp &&
+              hpPct !== undefined &&
+              c.currentHp! > 0 &&
+              hpPct <= 50;
+            const canGmEditHubRow = effectiveGmHubMode && c.side !== "pc";
+            const canEditConditions = !effectiveGmHubMode || canGmEditHubRow;
 
             return (
               <div
@@ -760,20 +1083,26 @@ export function BattleTrackerPanel({
                 } ${c.isDefeated ? "battle-row-defeated" : ""}`}
               >
                 <div className="init-col">
-                  <input
-                    className="init-input"
-                    type="number"
-                    value={c.initiative ?? ""}
-                    placeholder="—"
-                    aria-label={`Initiative for ${c.name}`}
-                    title={`Click to set Initiative (bonus +${c.initiativeBonus})`}
-                    onChange={(e) =>
-                      updateCombatant(c.id, {
-                        initiative:
-                          e.target.value.trim() === "" ? null : Number(e.target.value),
-                      })
-                    }
-                  />
+                  {effectiveGmHubMode ? (
+                    <div className="init-badge">{c.initiative ?? "—"}</div>
+                  ) : (
+                    <input
+                      className="init-input"
+                      type="number"
+                      value={c.initiative ?? ""}
+                      placeholder="—"
+                      aria-label={`Initiative for ${c.name}`}
+                      title={`Click to set Initiative (bonus +${c.initiativeBonus})`}
+                      onChange={(e) =>
+                        updateCombatant(c.id, {
+                          initiative:
+                            e.target.value.trim() === ""
+                              ? null
+                              : Number(e.target.value),
+                        })
+                      }
+                    />
+                  )}
                   <span className="init-col-label">INIT</span>
                 </div>
 
@@ -783,120 +1112,243 @@ export function BattleTrackerPanel({
                       {isTurn && <span className="turn-arrow">▶ </span>}
                       <span>{c.name}</span>{" "}
                       <span className={`pill ${c.side === "pc" ? "pill-pc" : ""}`}>
-                        {c.side === "pc" ? "PC" : "NPC"}
+                        {c.combatantKind === "hazard"
+                          ? "Hazard"
+                          : c.side === "pc"
+                          ? "PC"
+                          : "NPC"}
                       </span>
                       {bloodied && <span className="pill pill-danger">Bloodied</span>}
+                      {!hasExactHp &&
+                        c.hpSteps === undefined &&
+                        c.hpWords &&
+                        c.hpWords !== "Unhurt" && (
+                          <span
+                            className={`pill ${
+                              c.hpWords === "Bloodied" ||
+                              c.hpWords === "Near death" ||
+                              c.hpWords === "Down"
+                                ? "pill-danger"
+                                : ""
+                            }`}
+                          >
+                            {c.hpWords}
+                          </span>
+                        )}
                       {c.isHiddenFromPlayers && (
                         <span className="pill">Hidden</span>
                       )}
                     </div>
-                    <div className="btn-row">
-                      {c.side === "npc" && (
-                        <button
-                          type="button"
-                          className={`btn btn-xs ${
-                            isPiloted || isTurn ? "btn-primary" : "btn-secondary"
-                          }`}
-                          onClick={() => onActAsCombatant(c)}
-                          title="Pilot this NPC in the Combat panel"
-                        >
-                          {isPiloted ? "Playing" : "Act"}
-                        </button>
+                    {!effectiveGmHubMode && (
+                      <div className="btn-row">
+                        {c.side === "npc" && (
+                          <button
+                            type="button"
+                            className={`btn btn-xs ${
+                              isPiloted || isTurn ? "btn-primary" : "btn-secondary"
+                            }`}
+                            onClick={() => onActAsCombatant(c)}
+                            title="Pilot this NPC in the Combat panel"
+                          >
+                            {isPiloted ? "Playing" : "Act"}
+                          </button>
+                        )}
+                        {c.side === "npc" && (
+                          <button
+                            type="button"
+                            className="btn-icon btn-icon-xs"
+                            onClick={() => void onToggleCombatantHidden(c.id)}
+                            title={
+                              c.isHiddenFromPlayers
+                                ? "Reveal to players (and reveal token)"
+                                : "Hide from players (and hide token)"
+                            }
+                          >
+                            {c.isHiddenFromPlayers ? (
+                              <EyeOff size={11} />
+                            ) : (
+                              <Eye size={11} />
+                            )}
+                          </button>
+                        )}
+                        {c.side === "npc" && (
+                          <button
+                            type="button"
+                            className="btn-icon btn-icon-xs"
+                            onClick={() => removeCombatant(c.id)}
+                            title="Remove from battle"
+                          >
+                            <Trash2 size={10} />
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* HP Display + Quick Inline Adjustments */}
+                  <div className="battle-hp-row" style={{ flexWrap: "wrap" }}>
+                    <span className="row-sub">
+                      {c.ac !== undefined && (
+                        <>
+                          <Shield size={10} /> AC {c.ac}
+                        </>
                       )}
-                      {c.side === "npc" && (
+                      {c.ac !== undefined && (hasExactHp || (c.hpWords && c.hpSteps === undefined))
+                        ? " · "
+                        : ""}
+                      {hasExactHp ? (
+                        <strong>
+                          {c.currentHp}/{c.maxHp}
+                          {c.tempHp ? ` (+${c.tempHp} temp)` : ""}
+                        </strong>
+                      ) : !hasExactHp && c.hpSteps === undefined && c.hpWords ? (
+                        <strong>{c.hpWords}</strong>
+                      ) : null}
+                    </span>
+                    {!effectiveGmHubMode && hasExactHp && (
+                      <div className="btn-row">
                         <button
                           type="button"
-                          className="btn-icon btn-icon-xs"
-                          onClick={() => void onToggleCombatantHidden(c.id)}
-                          title={
-                            c.isHiddenFromPlayers
-                              ? "Reveal to players (and reveal token)"
-                              : "Hide from players (and hide token)"
+                          className="math-pill"
+                          onClick={() =>
+                            updateCombatant(c.id, {
+                              currentHp: c.currentHp! - 5,
+                            })
                           }
                         >
-                          {c.isHiddenFromPlayers ? (
-                            <EyeOff size={11} />
-                          ) : (
-                            <Eye size={11} />
-                          )}
+                          −5
                         </button>
-                      )}
-                      {c.side === "npc" && (
                         <button
                           type="button"
-                          className="btn-icon btn-icon-xs"
-                          onClick={() => removeCombatant(c.id)}
-                          title="Remove from battle"
+                          className="math-pill"
+                          onClick={() =>
+                            updateCombatant(c.id, {
+                              currentHp: c.currentHp! - 1,
+                            })
+                          }
                         >
-                          <Trash2 size={10} />
+                          −1
                         </button>
-                      )}
-                    </div>
+                        <button
+                          type="button"
+                          className="math-pill"
+                          onClick={() =>
+                            updateCombatant(c.id, {
+                              currentHp: c.currentHp! + 5,
+                            })
+                          }
+                        >
+                          +5
+                        </button>
+                        <button
+                          type="button"
+                          className="math-pill"
+                          onClick={() =>
+                            setEditingCondId((prev) =>
+                              prev === c.id ? null : c.id
+                            )
+                          }
+                          title="Add condition chip"
+                        >
+                          +Cond
+                        </button>
+                      </div>
+                    )}
+                    {canGmEditHubRow && (
+                      <div className="btn-row" style={{ flexWrap: "wrap", gap: 4 }}>
+                        {onApplyCombatantHpDelta && (
+                          <>
+                            <button
+                              type="button"
+                              className="math-pill"
+                              onClick={() => onApplyCombatantHpDelta(c.id, -10)}
+                            >
+                              −10
+                            </button>
+                            <button
+                              type="button"
+                              className="math-pill"
+                              onClick={() => onApplyCombatantHpDelta(c.id, -5)}
+                            >
+                              −5
+                            </button>
+                            <button
+                              type="button"
+                              className="math-pill"
+                              onClick={() => onApplyCombatantHpDelta(c.id, -1)}
+                            >
+                              −1
+                            </button>
+                            <button
+                              type="button"
+                              className="math-pill"
+                              onClick={() => onApplyCombatantHpDelta(c.id, 5)}
+                            >
+                              +5
+                            </button>
+                            <input
+                              className="input input-xs"
+                              style={{ width: 60, flex: "0 0 60px" }}
+                              type="number"
+                              placeholder="Δ"
+                              aria-label={`HP delta for ${c.name}`}
+                              value={hpDeltaDrafts[c.id] ?? ""}
+                              onChange={(e) =>
+                                setHpDeltaDrafts((prev) => ({
+                                  ...prev,
+                                  [c.id]: e.target.value,
+                                }))
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === "Enter") submitCustomHpDelta(c.id);
+                              }}
+                            />
+                            <button
+                              type="button"
+                              className="btn btn-secondary btn-xs"
+                              disabled={!(hpDeltaDrafts[c.id] ?? "").trim()}
+                              onClick={() => submitCustomHpDelta(c.id)}
+                            >
+                              Apply
+                            </button>
+                          </>
+                        )}
+                        {onSetCombatantCondition && (
+                          <button
+                            type="button"
+                            className="math-pill"
+                            onClick={() =>
+                              setEditingCondId((prev) =>
+                                prev === c.id ? null : c.id
+                              )
+                            }
+                            title="Add condition chip"
+                          >
+                            +Cond
+                          </button>
+                        )}
+                      </div>
+                    )}
                   </div>
 
-                  {/* HP Bar + Quick Inline Adjustments */}
-                  <div className="battle-hp-row">
-                    <span className="row-sub">
-                      <Shield size={10} /> AC {c.ac} ·{" "}
-                      <strong>
-                        {c.currentHp}/{c.maxHp}
-                      </strong>
-                    </span>
-                    <div className="btn-row">
-                      <button
-                        type="button"
-                        className="math-pill"
-                        onClick={() =>
-                          updateCombatant(c.id, { currentHp: c.currentHp - 5 })
-                        }
-                      >
-                        −5
-                      </button>
-                      <button
-                        type="button"
-                        className="math-pill"
-                        onClick={() =>
-                          updateCombatant(c.id, { currentHp: c.currentHp - 1 })
-                        }
-                      >
-                        −1
-                      </button>
-                      <button
-                        type="button"
-                        className="math-pill"
-                        onClick={() =>
-                          updateCombatant(c.id, { currentHp: c.currentHp + 5 })
-                        }
-                      >
-                        +5
-                      </button>
-                      <button
-                        type="button"
-                        className="math-pill"
-                        onClick={() =>
-                          setEditingCondId((prev) => (prev === c.id ? null : c.id))
-                        }
-                        title="Add condition chip"
-                      >
-                        +Cond
-                      </button>
+                  {c.hpSteps !== undefined ? (
+                    <HpStepBar steps={c.hpSteps} side={c.side} />
+                  ) : hpPct !== undefined ? (
+                    <div className="hp-bar-track">
+                      <div
+                        className={`hp-bar-fill ${
+                          hpPct <= 25
+                            ? "hp-bar-crit"
+                            : hpPct <= 50
+                            ? "hp-bar-bloodied"
+                            : c.side === "pc"
+                            ? "hp-bar-pc"
+                            : "hp-bar-npc"
+                        }`}
+                        style={{ width: `${hpPct}%` }}
+                      />
                     </div>
-                  </div>
-
-                  <div className="hp-bar-track">
-                    <div
-                      className={`hp-bar-fill ${
-                        hpPct <= 25
-                          ? "hp-bar-crit"
-                          : hpPct <= 50
-                          ? "hp-bar-bloodied"
-                          : c.side === "pc"
-                          ? "hp-bar-pc"
-                          : "hp-bar-npc"
-                      }`}
-                      style={{ width: `${hpPct}%` }}
-                    />
-                  </div>
+                  ) : null}
 
                   {/* Subtle GM-only IWR Defense Hint for NPCs */}
                   {c.side === "npc" &&
@@ -959,27 +1411,40 @@ export function BattleTrackerPanel({
                   {/* Active Conditions */}
                   {c.activeConditions.length > 0 && (
                     <div className="condition-chip-row" style={{ marginTop: 4 }}>
-                      {c.activeConditions.map((cond) => (
-                        <button
-                          key={cond.name}
-                          type="button"
-                          className="cond-chip cond-chip-active"
-                          title="Click to remove condition"
-                          onClick={() =>
-                            updateCombatant(c.id, {
-                              activeConditions: c.activeConditions.filter(
-                                (x) => x.name !== cond.name
-                              ),
-                            })
-                          }
-                        >
-                          {formatCondition(cond)} ×
-                        </button>
-                      ))}
+                      {c.activeConditions.map((cond) =>
+                        canEditConditions ? (
+                          <button
+                            key={cond.name}
+                            type="button"
+                            className="cond-chip cond-chip-active"
+                            title="Click to remove condition"
+                            onClick={() => {
+                              if (effectiveGmHubMode && onRemoveCombatantCondition) {
+                                onRemoveCombatantCondition(c.id, cond.name);
+                              } else {
+                                updateCombatant(c.id, {
+                                  activeConditions: c.activeConditions.filter(
+                                    (x) => x.name !== cond.name
+                                  ),
+                                });
+                              }
+                            }}
+                          >
+                            {formatCondition(cond)} ×
+                          </button>
+                        ) : (
+                          <span
+                            key={cond.name}
+                            className="cond-chip cond-chip-active"
+                          >
+                            {formatCondition(cond)}
+                          </span>
+                        )
+                      )}
                     </div>
                   )}
 
-                  {editingCondId === c.id && (
+                  {canEditConditions && editingCondId === c.id && (
                     <div className="inline-add-row" style={{ marginTop: 4 }}>
                       <input
                         className="input input-xs"
@@ -987,14 +1452,26 @@ export function BattleTrackerPanel({
                         value={quickCondText}
                         onChange={(e) => setQuickCondText(e.target.value)}
                         onKeyDown={(e) => {
-                          if (e.key === "Enter") handleAddConditionToCombatant(c);
+                          if (e.key === "Enter") {
+                            if (effectiveGmHubMode && onSetCombatantCondition) {
+                              submitHubCondition(c.id);
+                            } else {
+                              handleAddConditionToCombatant(c);
+                            }
+                          }
                         }}
                         autoFocus
                       />
                       <button
                         type="button"
                         className="btn btn-primary btn-xs"
-                        onClick={() => handleAddConditionToCombatant(c)}
+                        onClick={() => {
+                          if (effectiveGmHubMode && onSetCombatantCondition) {
+                            submitHubCondition(c.id);
+                          } else {
+                            handleAddConditionToCombatant(c);
+                          }
+                        }}
                       >
                         Add
                       </button>
@@ -1009,7 +1486,7 @@ export function BattleTrackerPanel({
     );
   };
 
-  if (isConsoleMode) {
+  if (isConsoleMode || effectiveGmHubMode) {
     return renderLiveBattle();
   }
 

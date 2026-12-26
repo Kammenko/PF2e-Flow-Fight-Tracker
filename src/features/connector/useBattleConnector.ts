@@ -4,7 +4,10 @@ import {
   broadcastConnectorNudge,
   subscribeConnectorNudge,
 } from "../obr/broadcast";
-import { connectorStatblockToMonsterTemplate } from "./adapter";
+import {
+  connectorStatblockToMonsterTemplate,
+  shouldAcceptFightState,
+} from "./adapter";
 import {
   createConnectorTransport,
   loadConnectorConfig,
@@ -62,12 +65,12 @@ export interface UseBattleConnectorReturn {
   ) => void;
 }
 
+export { shouldAcceptFightState };
+
 export function useBattleConnector(params: {
-  isGm: boolean;
-  playerId: string;
   isObrReady: boolean;
 }): UseBattleConnectorReturn {
-  const { isGm, playerId, isObrReady } = params;
+  const { isObrReady } = params;
 
   const [config, setConfig] = useState<ConnectorConfig>(() =>
     loadConnectorConfig()
@@ -104,7 +107,13 @@ export function useBattleConnector(params: {
   const fetchMissingStatblocks = useCallback(
     async (state: ConnectorFightState) => {
       const transport = transportRef.current;
-      if (!transport || meRef.current?.role !== "gm") return;
+      if (
+        !transport ||
+        meRef.current?.role !== "gm" ||
+        meRef.current?.capabilities.supportsStatblocks === false
+      ) {
+        return;
+      }
 
       const missing = state.combatants.filter(
         (c) =>
@@ -148,6 +157,10 @@ export function useBattleConnector(params: {
   const applyIncomingFightState = useCallback(
     (nextState: ConnectorFightState | null) => {
       const prevState = fightStateRef.current;
+      if (!shouldAcceptFightState(prevState, nextState)) {
+        return;
+      }
+      fightStateRef.current = nextState;
       setFightState(nextState);
       setLastSyncedAt(Date.now());
       setError(null);
@@ -230,13 +243,23 @@ export function useBattleConnector(params: {
     transportRef.current?.disconnect?.();
     transportRef.current = null;
     fetchedStatblockIdsRef.current.clear();
+    fightStateRef.current = null;
+    selectedFightIdRef.current = "";
+    meRef.current = null;
     setStatus("disconnected");
     setMe(null);
     setFights([]);
+    setSelectedFightId("");
     setFightState(null);
+    setStatblockTemplates({});
     setError(null);
     setConfig((prev) => {
-      const next: ConnectorConfig = { ...prev, enabled: false };
+      const next: ConnectorConfig = {
+        ...prev,
+        enabled: false,
+        token: "",
+        selectedFightId: "",
+      };
       saveConnectorConfig(next);
       return next;
     });
@@ -270,6 +293,7 @@ export function useBattleConnector(params: {
         }
         const identity = await transport.getMe();
         transportRef.current = transport;
+        meRef.current = identity;
         setMe(identity);
         setStatus("connected");
 
@@ -304,9 +328,8 @@ export function useBattleConnector(params: {
     [applyIncomingFightState]
   );
 
-  // Auto-reconnect on mount ONLY for GM if previously enabled with a saved token
+  // Auto-reconnect on mount for BOTH GM and players if previously enabled with a saved token
   useEffect(() => {
-    if (!isGm) return;
     const initial = loadConnectorConfig();
     if (initial.enabled && initial.token && (initial.baseUrl || initial.wsUrl)) {
       void connect(initial);
@@ -316,7 +339,7 @@ export function useBattleConnector(params: {
       transportRef.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isGm]);
+  }, []);
 
   // Periodic poll loop for HTTP transport (lightweight ?v= conditional requests)
   useEffect(() => {
@@ -334,17 +357,15 @@ export function useBattleConnector(params: {
     return () => window.clearInterval(id);
   }, [status, config.transport, config.pollIntervalMs, pollOnce]);
 
-  // Listen for peer OBR.broadcast CONNECTOR_NUDGE to refetch in <100ms
+  // Listen for empty peer OBR.broadcast CONNECTOR_NUDGE to refetch directly from Hub
   useEffect(() => {
     if (!isObrReady || status !== "connected") return;
-    return subscribeConnectorNudge((nudge) => {
-      if (nudge.senderId === playerId) return;
+    return subscribeConnectorNudge(() => {
       void pollOnce({
-        forceFull: nudge.fightId !== selectedFightIdRef.current,
         refreshFightList: !selectedFightIdRef.current,
       });
     });
-  }, [isObrReady, status, playerId, pollOnce]);
+  }, [isObrReady, status, pollOnce]);
 
   const selectFight = useCallback(
     (fightId: string) => {
@@ -407,22 +428,21 @@ export function useBattleConnector(params: {
         applyIncomingFightState(res.state);
       }
 
+      // END_BATTLE returns 200 { ok: true, version } with no `state`: clear & refresh /fights immediately.
+      if (res.ok && command.type === "END_BATTLE") {
+        setSelectedFightId("");
+        selectedFightIdRef.current = "";
+        applyIncomingFightState(null);
+        void pollOnce({ refreshFightList: true });
+      }
+
       if (res.ok && command.type !== "PING" && !res.ignored) {
-        const fightId =
-          "fightId" in command
-            ? command.fightId
-            : selectedFightIdRef.current || "";
-        void broadcastConnectorNudge({
-          fightId,
-          version: res.version ?? res.state?.version,
-          senderId: playerId,
-          at: Date.now(),
-        });
+        void broadcastConnectorNudge();
       }
 
       return res;
     },
-    [status, playerId, applyIncomingFightState]
+    [status, applyIncomingFightState, pollOnce]
   );
 
   const capturePlacements = useCallback(

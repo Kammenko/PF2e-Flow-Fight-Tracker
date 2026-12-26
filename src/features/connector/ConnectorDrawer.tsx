@@ -69,10 +69,8 @@ export function ConnectorDrawer({
         message: "Connected! Live 2-way battle sync is active.",
       });
     } else {
-      setFeedback({
-        ok: false,
-        message: connector.error || "Connection failed. Verify URL & Bearer token.",
-      });
+      // Let the fresh connector.error render cleanly rather than freezing stale state.
+      setFeedback(null);
     }
   };
 
@@ -162,11 +160,11 @@ export function ConnectorDrawer({
         </div>
 
         <div className="row-sub" style={{ marginBottom: 10 }}>
-          <strong>GM-Only Bridge:</strong> Connect your GM Bearer token from{" "}
-          <strong>Party Hub</strong> (or any <code>pf2e-battle-connector/v1</code>{" "}
-          tracker). Players never need a token—they automatically receive the
-          live, privacy-filtered fight and relay their Initiative, HP, Strikes,
-          and End Turn back through you!
+          <strong>Per-User Hub Connection:</strong> Both the GM and each player
+          connect with their own personal Bearer token from{" "}
+          <strong>Party Hub</strong> (or any{" "}
+          <code>pf2e-battle-connector/v1</code> tracker). No fight data is
+          relayed through other users.
         </div>
 
         {/* Connection Banner */}
@@ -348,7 +346,8 @@ export function ConnectorDrawer({
                   className="btn btn-ghost btn-xs"
                   onClick={() => {
                     connector.disconnect();
-                    setFeedback({ ok: true, message: "Disconnected from server." });
+                    setToken("");
+                    setFeedback({ ok: true, message: "Disconnected and cleared saved token." });
                   }}
                 >
                   <Unplug size={11} /> Disconnect
@@ -366,11 +365,11 @@ export function ConnectorDrawer({
                 marginTop: 4,
               }}
             >
-              <div className="field-label">Active Open Fights</div>
+              <div className="field-label">Shown Fights</div>
               {connector.fights.length === 0 ? (
                 <div className="row-sub">
-                  No fights are currently opened for Owlbear. Flip{" "}
-                  <strong>Open in Owlbear</strong> on an encounter in Hub and it
+                  No fights are currently shown to players. Toggle{" "}
+                  <strong>Show to players</strong> on an encounter in Hub and it
                   will appear here automatically.
                 </div>
               ) : (
@@ -395,7 +394,10 @@ export function ConnectorDrawer({
           )}
 
           {/* GM Map Token Placement Bridge */}
-          {connector.isConnected && isGm && activeBattle && (
+          {connector.isConnected &&
+            isGm &&
+            connector.me?.role === "gm" &&
+            activeBattle && (
             <div
               style={{
                 borderTop: "1px solid var(--border-subtle, rgba(255,255,255,0.08))",
