@@ -18,6 +18,13 @@ import type {
   TokenMoveRequestPayload,
 } from "../fog/types";
 
+export interface PlayerEndTurnPayload {
+  characterKey: string;
+  characterName: string;
+  senderPlayerId: string;
+  endedAt: number;
+}
+
 type Listener<T> = (payload: T) => void;
 
 // Local in-memory bus so standalone mode and same-tab GM self-casts work seamlessly
@@ -32,6 +39,7 @@ const localListeners = {
   battleSync: new Set<Listener<PlayerBattleSnapshot>>(),
   battleSyncRequest: new Set<Listener<{ playerId: string }>>(),
   playerInitiativeSubmit: new Set<Listener<PlayerInitiativeSubmitPayload>>(),
+  playerEndTurn: new Set<Listener<PlayerEndTurnPayload>>(),
   connectorNudge: new Set<Listener<ConnectorNudgePayload>>(),
   fogConfig: new Set<Listener<FogGlobalConfig>>(),
   fogHiddenTokens: new Set<Listener<FogHiddenTokensPayload>>(),
@@ -176,6 +184,20 @@ export async function broadcastPlayerInitiativeSubmit(
     );
   } else {
     localListeners.playerInitiativeSubmit.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastPlayerEndTurn(
+  payload: PlayerEndTurnPayload
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.PLAYER_END_TURN,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.playerEndTurn.forEach((fn) => fn(payload));
   }
 }
 
@@ -455,6 +477,27 @@ export function subscribePlayerInitiativeSubmit(
 
   return () => {
     localListeners.playerInitiativeSubmit.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribePlayerEndTurn(
+  handler: Listener<PlayerEndTurnPayload>
+): () => void {
+  localListeners.playerEndTurn.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.PLAYER_END_TURN,
+      (event) => {
+        handler(event.data as PlayerEndTurnPayload);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.playerEndTurn.delete(handler);
     unsubObr?.();
   };
 }

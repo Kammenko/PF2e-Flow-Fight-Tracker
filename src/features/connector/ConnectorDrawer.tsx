@@ -162,10 +162,11 @@ export function ConnectorDrawer({
         </div>
 
         <div className="row-sub" style={{ marginBottom: 10 }}>
-          Connect directly to <strong>Party Hub</strong> (or any{" "}
-          <code>pf2e-battle-connector/v1</code> tracker) using your personal
-          Bearer token. Commands use a strict allowlist; tokens stay local in
-          this browser only.
+          <strong>GM-Only Bridge:</strong> Connect your GM Bearer token from{" "}
+          <strong>Party Hub</strong> (or any <code>pf2e-battle-connector/v1</code>{" "}
+          tracker). Players never need a token—they automatically receive the
+          live, privacy-filtered fight and relay their Initiative, HP, Strikes,
+          and End Turn back through you!
         </div>
 
         {/* Connection Banner */}

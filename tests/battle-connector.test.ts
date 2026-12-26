@@ -21,6 +21,7 @@ import {
   entriesToConnectorConditions,
 } from "../src/features/connector/adapter.ts";
 import { calculateIwrDamage } from "../src/features/battle/damageAutomation.ts";
+import { buildPlayerBattleSnapshot } from "../src/features/battle/battleEngine.ts";
 import { tickConditionsOnEndTurn } from "../src/features/combat/conditions.ts";
 import type { CharacterSheet } from "../src/core/types";
 
@@ -409,5 +410,91 @@ describe("2-way battle diff commands & serverTicksFrightened safety", () => {
       { name: "Frightened", value: 2 },
       { name: "Bless", roundsRemaining: 2 },
     ]);
+  });
+
+  it("GM-only relay preserves Hub per-combatant hpView, revealName, revealAc, and omits title/enemy init", () => {
+    const gmState: ConnectorFightState = {
+      schema: CONNECTOR_SCHEMA,
+      fightId: "77",
+      name: "Secret Boss Lair",
+      phase: "combat",
+      round: 2,
+      version: 11,
+      currentCombatantId: "e-1",
+      combatants: [
+        {
+          id: "pc-1",
+          kind: "pc",
+          name: "Valeros",
+          initiative: 20,
+          hp: 50,
+          hpMax: 60,
+          tempHp: 4,
+          ac: 22,
+          conditions: {},
+          hidden: false,
+          revealName: true,
+          revealAc: true,
+          hpView: "full",
+          isDefeated: false,
+        },
+        {
+          id: "e-1",
+          kind: "creature",
+          name: "Vampire Count",
+          initiative: 22,
+          hp: 40,
+          hpMax: 100,
+          ac: 27,
+          conditions: { prone: null },
+          hidden: false,
+          revealName: false,
+          revealAc: false,
+          hpView: "words",
+          isDefeated: false,
+        },
+        {
+          id: "h-1",
+          kind: "hazard",
+          name: "Scythe Blade Trap",
+          initiative: 18,
+          hp: 30,
+          hpMax: 30,
+          ac: 24,
+          conditions: {},
+          hidden: false,
+          revealName: false,
+          revealAc: true,
+          hpView: "none",
+          isDefeated: false,
+        },
+      ],
+    };
+
+    const gmBattle = connectorStateToGmActiveBattle(gmState, {
+      existingBattle: null,
+      placements: {},
+      characters: [],
+      statblockTemplates: {},
+      fightSessionId: "s-1",
+    });
+    assert.ok(gmBattle);
+
+    const playerSnap = buildPlayerBattleSnapshot(gmBattle);
+    assert.equal(playerSnap.name, undefined);
+
+    const enemy = playerSnap.combatants[1];
+    assert.equal(enemy.name, "Creature 1");
+    assert.equal(enemy.initiative, null);
+    assert.equal(enemy.ac, undefined);
+    assert.equal(enemy.currentHp, undefined);
+    assert.equal(enemy.hpPercent, undefined);
+    assert.equal(enemy.statusLabel, "Bloodied");
+
+    const hazard = playerSnap.combatants[2];
+    assert.equal(hazard.name, "Hazard 1");
+    assert.equal(hazard.ac, 24);
+    assert.equal(hazard.statusLabel, undefined);
+    assert.equal(hazard.currentHp, undefined);
   });
 });

@@ -474,19 +474,37 @@ export function buildPlayerBattleSnapshot(
     };
   }
 
+  const isConnectorBattle = battle.id.startsWith("connector:");
   const activeCombatant = battle.combatants[battle.activeTurnIndex];
   const visibleCombatants = battle.combatants.filter((c) => !c.isHiddenFromPlayers);
+  let unrevealedCreatureNum = 0;
+  let unrevealedHazardNum = 0;
 
   const mapped: PlayerBattleCombatantView[] = visibleCombatants.map((c) => {
     const pct =
       c.maxHp > 0 ? Math.max(0, Math.min(100, Math.round((c.currentHp / c.maxHp) * 100))) : 0;
+
+    let displayName = c.name;
+    if (c.side !== "pc" && c.revealName === false) {
+      if (c.combatantKind === "hazard") {
+        unrevealedHazardNum += 1;
+        displayName = `Hazard ${unrevealedHazardNum}`;
+      } else {
+        unrevealedCreatureNum += 1;
+        displayName = `Creature ${unrevealedCreatureNum}`;
+      }
+    }
+
     const base: PlayerBattleCombatantView = {
       id: c.id,
       side: c.side,
-      name: c.name,
+      combatantKind: c.combatantKind,
+      name: displayName,
       characterKey: c.characterKey,
       linkedTokenId: c.linkedTokenId,
-      initiative: c.initiative,
+      // Omit non-PC initiative for connected Hub fights (matching Hub player privacy)
+      initiative:
+        isConnectorBattle && c.side !== "pc" ? null : c.initiative,
       activeConditions: c.activeConditions as ConditionEntry[],
       isDefeated: c.isDefeated || c.currentHp <= 0,
     };
@@ -497,15 +515,45 @@ export function buildPlayerBattleSnapshot(
         ac: c.ac,
         currentHp: c.currentHp,
         maxHp: c.maxHp,
+        tempHp: c.tempHp,
         hpPercent: pct,
         statusLabel: deriveStatusLabel(c.currentHp, c.maxHp, base.isDefeated),
       };
     }
 
-    // NPC HP filtering per GM visibility setting
+    const withOptionalAc = c.revealAc ? { ...base, ac: c.ac } : base;
+
+    // Respect per-combatant Hub hpView when provided
+    if (c.hpView !== undefined) {
+      if (c.hpView === "full") {
+        return {
+          ...withOptionalAc,
+          currentHp: c.currentHp,
+          maxHp: c.maxHp,
+          tempHp: c.tempHp,
+          hpPercent: pct,
+          statusLabel: deriveStatusLabel(c.currentHp, c.maxHp, base.isDefeated),
+        };
+      }
+      if (c.hpView === "bar") {
+        return {
+          ...withOptionalAc,
+          hpPercent: pct,
+        };
+      }
+      if (c.hpView === "words") {
+        return {
+          ...withOptionalAc,
+          statusLabel: deriveStatusLabel(c.currentHp, c.maxHp, base.isDefeated),
+        };
+      }
+      return withOptionalAc;
+    }
+
+    // Local battle NPC HP filtering per GM visibility setting
     if (battle.visibility.playerMonsterHp === "exact") {
       return {
-        ...base,
+        ...withOptionalAc,
         currentHp: c.currentHp,
         maxHp: c.maxHp,
         hpPercent: pct,
@@ -515,21 +563,22 @@ export function buildPlayerBattleSnapshot(
 
     if (battle.visibility.playerMonsterHp === "status_bar") {
       return {
-        ...base,
+        ...withOptionalAc,
         hpPercent: pct,
         statusLabel: deriveStatusLabel(c.currentHp, c.maxHp, base.isDefeated),
       };
     }
 
     // "hidden" -> omit all HP numbers and bars
-    return base;
+    return withOptionalAc;
   });
 
   return {
     visible: true,
     phase: "combat",
     battleId: battle.id,
-    name: battle.name,
+    // Omit encounter title for players on connected Hub fights (matching Hub privacy)
+    name: isConnectorBattle ? undefined : battle.name,
     round: battle.round,
     activeTurnCombatantId:
       activeCombatant && !activeCombatant.isHiddenFromPlayers

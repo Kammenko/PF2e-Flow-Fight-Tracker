@@ -63,10 +63,11 @@ export interface UseBattleConnectorReturn {
 }
 
 export function useBattleConnector(params: {
+  isGm: boolean;
   playerId: string;
   isObrReady: boolean;
 }): UseBattleConnectorReturn {
-  const { playerId, isObrReady } = params;
+  const { isGm, playerId, isObrReady } = params;
 
   const [config, setConfig] = useState<ConnectorConfig>(() =>
     loadConnectorConfig()
@@ -303,8 +304,9 @@ export function useBattleConnector(params: {
     [applyIncomingFightState]
   );
 
-  // Auto-reconnect on mount if previously enabled with a saved token
+  // Auto-reconnect on mount ONLY for GM if previously enabled with a saved token
   useEffect(() => {
+    if (!isGm) return;
     const initial = loadConnectorConfig();
     if (initial.enabled && initial.token && (initial.baseUrl || initial.wsUrl)) {
       void connect(initial);
@@ -313,9 +315,8 @@ export function useBattleConnector(params: {
       transportRef.current?.disconnect?.();
       transportRef.current = null;
     };
-    // Run only once on mount
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
+  }, [isGm]);
 
   // Periodic poll loop for HTTP transport (lightweight ?v= conditional requests)
   useEffect(() => {

@@ -21,6 +21,7 @@ export const BROADCAST_CHANNELS = {
   BATTLE_SYNC: `${EXTENSION_ID}/battle-sync`,
   BATTLE_SYNC_REQUEST: `${EXTENSION_ID}/battle-sync-request`,
   PLAYER_INITIATIVE_SUBMIT: `${EXTENSION_ID}/player-initiative-submit`,
+  PLAYER_END_TURN: `${EXTENSION_ID}/player-end-turn`,
   CONNECTOR_NUDGE: `${EXTENSION_ID}/connector-nudge`,
   FOG_CONFIG_SYNC: `${EXTENSION_ID}/fog-config-sync`,
   FOG_HIDDEN_TOKENS_SYNC: `${EXTENSION_ID}/fog-hidden-tokens-sync`,
