@@ -10,6 +10,10 @@ import {
   subscribeFogSyncRequest,
 } from "../obr/broadcast";
 import {
+  activateClickToMoveMode,
+  syncGmTokenMovementLocks,
+} from "./clickToMoveTool";
+import {
   applyGmEnemyTokenVisibilityForFog,
   clearExploredCells,
   clearLocalFogAndVision,
@@ -20,7 +24,6 @@ import {
   readSceneWallsAndDoors,
   rotateTokenFacing,
   saveFogConfigLocal,
-  scheduleLocalFogRender,
   startWallDrawTool,
   toggleDoorBlocking,
 } from "./fogEngine";
@@ -30,19 +33,27 @@ import {
   type FogDoorInfo,
   type FogGlobalConfig,
   type FogHiddenTokenInfo,
-  type FogViewer,
   type FogVisionMode,
   type TokenVisionOverride,
   type WeakSenseEntry,
   type WeakSenseKind,
 } from "./types";
-import {
-  inferPf2eVisionRangeFt,
-  inferPf2eWeakSenses,
-  resolvePlayerViewerTokenIds,
-} from "./visibilityMath";
+import { resolvePlayerViewerTokenIds } from "./visibilityMath";
 
+const LOCAL_SYNC_CHANNEL = "pf2e-flow-fog-local";
 const PLAYER_FALLBACK_TOKEN_LS_PREFIX = "pf2e_flow_fog_player_token_v1_";
+
+function postLocalFogSync(msg: { type: string; config?: FogGlobalConfig }): void {
+  try {
+    if (typeof BroadcastChannel !== "undefined") {
+      const bc = new BroadcastChannel(LOCAL_SYNC_CHANNEL);
+      bc.postMessage(msg);
+      bc.close();
+    }
+  } catch {
+    // Ignore restricted BroadcastChannel environments
+  }
+}
 
 export interface UseFogOfWarReturn {
   config: FogGlobalConfig;
@@ -54,6 +65,8 @@ export interface UseFogOfWarReturn {
   setPlayerFallbackTokenId: (tokenId: string) => void;
   updateConfig: (patch: Partial<FogGlobalConfig>) => void;
   setMode: (mode: FogVisionMode) => void;
+  setLockTokenMovement: (locked: boolean) => Promise<number>;
+  activateClickToMove: () => Promise<void>;
   setDefaultWeakSense: (
     kind: WeakSenseKind,
     patch: Partial<WeakSenseEntry>
@@ -143,6 +156,7 @@ export function useFogOfWar(params: {
       } catch {
         // Ignore storage errors
       }
+      postLocalFogSync({ type: "FALLBACK_UPDATED" });
     },
     [fallbackLsKey]
   );
@@ -191,7 +205,7 @@ export function useFogOfWar(params: {
     const ready = await OBR.scene.isReady();
     if (!ready) return;
 
-    const { segments, doors: nextDoors, wallCount: nextWallCount } =
+    const { doors: nextDoors, wallCount: nextWallCount } =
       await readSceneWallsAndDoors();
     setDoors(nextDoors);
     setWallCount(nextWallCount);
@@ -213,7 +227,6 @@ export function useFogOfWar(params: {
       return;
     }
 
-    const dpi = await OBR.scene.grid.getDpi();
     const sceneChars = await OBR.scene.items.getItems(
       (item) => item.layer === "CHARACTER" && isImage(item) && !item.attachedTo
     );
@@ -236,56 +249,23 @@ export function useFogOfWar(params: {
       })),
     });
 
-    const sheetByToken = new Map<string, CharacterSheet>();
-    for (const s of [...characters, ...playerOwnedSheets]) {
-      if (s.linkedTokenId) sheetByToken.set(s.linkedTokenId, s);
-    }
-
-    const viewers: FogViewer[] = [];
+    const activeIds: string[] = [];
     for (const item of sceneChars) {
       if (!viewerTokenIds.has(item.id)) continue;
-      const override = cfg.tokenOverrides[item.id];
-      if (override?.enabled === false) continue;
-
-      const sheet = sheetByToken.get(item.id);
-      const rangeFt =
-        override?.rangeFt ?? inferPf2eVisionRangeFt(sheet, cfg.defaultRangeFt);
-      const coneAngleDeg = override?.coneAngleDeg ?? cfg.defaultConeAngleDeg;
-      const facingOffsetDeg =
-        override?.facingOffsetDeg ?? cfg.defaultFacingOffsetDeg;
-      const weakSenses =
-        override?.weakSenses ??
-        inferPf2eWeakSenses(sheet, cfg.defaultWeakSenses);
-
-      viewers.push({
-        tokenId: item.id,
-        position: { x: item.position.x, y: item.position.y },
-        facingDeg: item.rotation + facingOffsetDeg,
-        coneAngleDeg,
-        rangePx: Math.max(dpi, (rangeFt / 5) * dpi),
-        weakSenses,
-      });
+      if (cfg.tokenOverrides[item.id]?.enabled === false) continue;
+      activeIds.push(item.id);
     }
 
-    setActiveViewerTokenIds(viewers.map((v) => v.tokenId));
-
-    scheduleLocalFogRender({
-      isGm: false,
-      config: cfg,
-      viewers,
-      walls: segments,
-      hiddenTokens: hiddenTokensRef.current,
-      exploredScopeKey,
-    });
+    setActiveViewerTokenIds(activeIds);
+    // Actual local fog rendering runs continuously in `src/background.ts` (even when popover closes!)
+    postLocalFogSync({ type: "CONFIG_UPDATED", config: cfg });
   }, [
     isObrReady,
     isGm,
     playerId,
     playerName,
     playerFallbackTokenId,
-    characters,
     playerOwnedSheets,
-    exploredScopeKey,
     pushGmHiddenTokensSnapshot,
   ]);
 
@@ -381,6 +361,7 @@ export function useFogOfWar(params: {
           updatedAt: Date.now(),
         };
         saveFogConfigLocal(next);
+        postLocalFogSync({ type: "CONFIG_UPDATED", config: next });
         void broadcastFogConfig(next);
         void ensureSharedSceneFogClearForGm();
         return next;
@@ -411,6 +392,23 @@ export function useFogOfWar(params: {
     },
     [isGm, updateConfig, partyTokenSig, stealthedSig, pushGmHiddenTokensSnapshot]
   );
+
+  const setLockTokenMovement = useCallback(
+    async (locked: boolean): Promise<number> => {
+      if (!isGm) return 0;
+      updateConfig({ lockTokenMovement: locked });
+      const partySet = new Set(partyTokenSig.split(",").filter(Boolean));
+      return syncGmTokenMovementLocks({
+        partyTokenIds: partySet,
+        lockTokenMovement: locked,
+      });
+    },
+    [isGm, updateConfig, partyTokenSig]
+  );
+
+  const activateClickToMove = useCallback(async () => {
+    await activateClickToMoveMode();
+  }, []);
 
   const setDefaultWeakSense = useCallback(
     (kind: WeakSenseKind, patch: Partial<WeakSenseEntry>) => {
@@ -575,6 +573,8 @@ export function useFogOfWar(params: {
     setPlayerFallbackTokenId,
     updateConfig,
     setMode,
+    setLockTokenMovement,
+    activateClickToMove,
     setDefaultWeakSense,
     setTokenOverride,
     removeTokenOverride,

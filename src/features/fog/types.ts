@@ -68,6 +68,12 @@ export interface FogGlobalConfig {
   exploredShroudOpacity: number;
   /** When true, GM hides enemy tokens on shared scene and players see local live mirrors ONLY in active sight. */
   hideOutOfSightTokens: boolean;
+  /** When true, player tokens are locked against free dragging; players move via Click-to-Move destination tile. */
+  lockTokenMovement: boolean;
+  /** When true, Click-to-Move blocks movement paths crossing solid walls or closed doors. */
+  blockMovementThroughWalls: boolean;
+  /** When true, Click-to-Move automatically rotates the token to face its movement direction. */
+  autoFaceOnMove: boolean;
   /** Incremented by GM to wipe players' locally persisted explored tile memory. */
   exploredResetNonce: number;
   /** Per-token individual vision & weak-sense settings keyed by tokenId. */
@@ -136,6 +142,16 @@ export interface FogHiddenTokensPayload {
   updatedAt: number;
 }
 
+export interface TokenMoveRequestPayload {
+  requestId: string;
+  tokenId: string;
+  playerId: string;
+  playerName: string;
+  toPosition: FogPoint;
+  rotation?: number;
+  at: number;
+}
+
 export const DEFAULT_WEAK_SENSES: WeakSenseEntry[] = [
   { kind: "hearing", rangeFt: 30, throughWalls: true, enabled: true },
   { kind: "scent", rangeFt: 30, throughWalls: false, enabled: false },
@@ -183,6 +199,9 @@ export const DEFAULT_FOG_CONFIG: FogGlobalConfig = {
   rememberExplored: true,
   exploredShroudOpacity: 0.58,
   hideOutOfSightTokens: true,
+  lockTokenMovement: false,
+  blockMovementThroughWalls: true,
+  autoFaceOnMove: true,
   exploredResetNonce: 0,
   tokenOverrides: {},
   partyTokenIds: [],

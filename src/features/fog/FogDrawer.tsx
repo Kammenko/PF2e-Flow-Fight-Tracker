@@ -6,6 +6,8 @@ import {
   Ear,
   Eye,
   EyeOff,
+  Lock,
+  Navigation,
   PenTool,
   Plus,
   RotateCcw,
@@ -167,6 +169,25 @@ export function FogDrawer({
               <div className="row-sub" style={{ marginTop: 3 }}>
                 {MODE_META[config.mode].desc}
               </div>
+            </div>
+
+            <div className="btn-row" style={{ flexWrap: "wrap", gap: 6 }}>
+              <button
+                type="button"
+                className="btn btn-primary btn-xs"
+                disabled={!isObrAvailable}
+                onClick={() => {
+                  void fog.activateClickToMove();
+                  onClose();
+                }}
+              >
+                <Navigation size={11} /> Click-to-Move Token
+              </button>
+              {config.lockTokenMovement && (
+                <span className="pill-badge">
+                  <Lock size={10} /> Drag Locked (Click token -&gt; Click tile)
+                </span>
+              )}
             </div>
 
             {myViewerIds.length > 0 ? (
@@ -947,6 +968,74 @@ export function FogDrawer({
                   }}
                 >
                   <RotateCcw size={11} /> Reset Explored Tiles
+                </button>
+              </div>
+            </div>
+
+            {/* Locked Movement / Click-to-Move Controls */}
+            <div
+              style={{
+                borderTop:
+                  "1px solid var(--border-subtle, rgba(255,255,255,0.08))",
+                paddingTop: 8,
+              }}
+              className="stack-xs"
+            >
+              <div className="field-label">
+                <Lock size={11} /> Locked Movement (Click-to-Move Only)
+              </div>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(config.lockTokenMovement)}
+                  onChange={async (e) => {
+                    const locked = e.target.checked;
+                    const n = await fog.setLockTokenMovement(locked);
+                    setNotice(
+                      locked
+                        ? `Locked ${n} party token(s) against dragging. Players move via Click-to-Move!`
+                        : `Unlocked ${n} party token(s) for normal dragging.`
+                    );
+                  }}
+                />
+                <span>
+                  Lock player token dragging (players click token -&gt; click
+                  destination tile)
+                </span>
+              </label>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={config.blockMovementThroughWalls !== false}
+                  onChange={(e) =>
+                    fog.updateConfig({
+                      blockMovementThroughWalls: e.target.checked,
+                    })
+                  }
+                />
+                <span>Block Click-to-Move through walls &amp; closed doors</span>
+              </label>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={config.autoFaceOnMove !== false}
+                  onChange={(e) =>
+                    fog.updateConfig({ autoFaceOnMove: e.target.checked })
+                  }
+                />
+                <span>Auto-turn token facing toward movement direction</span>
+              </label>
+              <div className="btn-row" style={{ flexWrap: "wrap", gap: 6 }}>
+                <button
+                  type="button"
+                  className="btn btn-secondary btn-xs"
+                  disabled={!isObrAvailable}
+                  onClick={() => {
+                    void fog.activateClickToMove();
+                    onClose();
+                  }}
+                >
+                  <Navigation size={11} /> Activate Click-to-Move Tool
                 </button>
               </div>
             </div>

@@ -33,6 +33,9 @@ import {
 } from "./visibilityMath";
 
 const FOG_LOCAL_META_KEY = `${EXTENSION_ID}/fog-local-item`;
+const FOG_UNEXPLORED_PATH_ID = `${EXTENSION_ID}/fog-unexplored-path`;
+const FOG_EXPLORED_SHROUD_ID = `${EXTENSION_ID}/fog-explored-shroud`;
+const FOG_DYNAMIC_OVERLAY_META_KEY = `${EXTENSION_ID}/fog-dynamic-overlay`;
 const FOG_WALL_META_KEY = `${EXTENSION_ID}/fog-wall`;
 const FOG_DOOR_META_KEY = `${EXTENSION_ID}/fog-door`;
 const FOG_WALL_PREVIEW_META_KEY = `${EXTENSION_ID}/fog-wall-preview`;
@@ -576,9 +579,12 @@ async function drainFogRenderQueue(): Promise<void> {
       if (sig === lastFogSignature) continue;
 
       const meta = { [FOG_LOCAL_META_KEY]: true };
-      const itemsToAdd: Item[] = [];
+      const dynamicMeta = {
+        [FOG_LOCAL_META_KEY]: true,
+        [FOG_DYNAMIC_OVERLAY_META_KEY]: true,
+      };
 
-      // A. Purely Local Pitch-Black Unexplored Fog (on FOG layer, ONLY on player clients!)
+      // A. Purely Local Pitch-Black Unexplored Fog (on TEXT layer — NEVER inverts!)
       const unexploredRuns = computeUnexploredCellRuns({
         bounds: mapBounds,
         visibleCells,
@@ -597,44 +603,96 @@ async function drainFogRenderQueue(): Promise<void> {
       appendRectCommand(fogCmds, minX - padOuter, minY, minX, maxY);
       appendRectCommand(fogCmds, maxX, minY, maxX + padOuter, maxY);
 
-      if (fogCmds.length > 0) {
-        // Render on TEXT layer (above MAP/CHARACTER/ATTACHMENT, below POINTER weak-sense pings)
-        // so it NEVER interacts with OBR's built-in FOG layer invert/fill state!
-        const blackFog = buildPath()
-          .commands(fogCmds)
-          .fillColor("#040509")
-          .fillOpacity(1)
-          .strokeOpacity(0)
-          .layer("TEXT")
-          .disableHit(true)
-          .locked(true)
-          .metadata(meta)
-          .build();
-        itemsToAdd.push(blackFog);
+      // B. Explored-Only Dim Static Map Shroud (shows MAP structures dimly, hides live monsters!)
+      const shroudCmds: PathCommand[] =
+        config.rememberExplored && exploredOnlyCells.size > 0
+          ? buildRunsPathCommands(
+              mergeGridCellsToHorizontalRuns(exploredOnlyCells),
+              dpi,
+              1
+            )
+          : [];
+      const shroudOpacity = Math.max(
+        0.25,
+        Math.min(0.88, config.exploredShroudOpacity)
+      );
+
+      // ZERO-FLICKER FAST PATH: Update persistent fog/shroud paths IN-PLACE (`fastUpdate: true`)
+      // instead of deleting & re-adding them (completely eliminates white-flash blink!).
+      const existingLocal = await OBR.scene.local.getItems(
+        (item) => Boolean(item.metadata?.[FOG_LOCAL_META_KEY])
+      );
+      const existingIds = new Set(existingLocal.map((i) => i.id));
+      const dynamicIdsToDelete = existingLocal
+        .filter((i) => Boolean(i.metadata?.[FOG_DYNAMIC_OVERLAY_META_KEY]))
+        .map((i) => i.id);
+
+      const newBasePaths: Item[] = [];
+      const updatePathIds: string[] = [];
+
+      if (existingIds.has(FOG_UNEXPLORED_PATH_ID)) {
+        updatePathIds.push(FOG_UNEXPLORED_PATH_ID);
+      } else {
+        newBasePaths.push(
+          buildPath()
+            .id(FOG_UNEXPLORED_PATH_ID)
+            .commands(fogCmds)
+            .fillColor("#040509")
+            .fillOpacity(1)
+            .strokeOpacity(0)
+            .layer("TEXT")
+            .disableHit(true)
+            .locked(true)
+            .metadata(meta)
+            .build()
+        );
       }
 
-      // B. Explored-Only Dim Static Map Shroud (shows MAP structures dimly, hides live monsters!)
-      if (config.rememberExplored && exploredOnlyCells.size > 0) {
-        const exploredRuns = mergeGridCellsToHorizontalRuns(exploredOnlyCells);
-        const shroudCmds = buildRunsPathCommands(exploredRuns, dpi, 1);
-        if (shroudCmds.length > 0) {
-          const dimShroud = buildPath()
+      if (existingIds.has(FOG_EXPLORED_SHROUD_ID)) {
+        updatePathIds.push(FOG_EXPLORED_SHROUD_ID);
+      } else {
+        newBasePaths.push(
+          buildPath()
+            .id(FOG_EXPLORED_SHROUD_ID)
             .commands(shroudCmds)
             .fillColor("#060810")
-            .fillOpacity(
-              Math.max(0.25, Math.min(0.88, config.exploredShroudOpacity))
-            )
+            .fillOpacity(shroudOpacity)
             .strokeOpacity(0)
+            .visible(shroudCmds.length > 0)
             .layer("DRAWING")
             .disableHit(true)
             .locked(true)
             .metadata(meta)
-            .build();
-          itemsToAdd.push(dimShroud);
-        }
+            .build()
+        );
       }
 
-      // C. Local Live Enemy Token Mirrors (ONLY for enemies currently inside active directional sight!)
+      if (newBasePaths.length > 0) {
+        await OBR.scene.local.addItems(newBasePaths);
+      }
+      if (updatePathIds.length > 0) {
+        await OBR.scene.local.updateItems(
+          updatePathIds,
+          (drafts) => {
+            for (const item of drafts) {
+              if (item.id === FOG_UNEXPLORED_PATH_ID) {
+                (item as unknown as { commands: PathCommand[] }).commands = fogCmds;
+                item.visible = fogCmds.length > 0;
+              } else if (item.id === FOG_EXPLORED_SHROUD_ID) {
+                (item as unknown as { commands: PathCommand[]; style: { fillOpacity: number } }).commands =
+                  shroudCmds;
+                (item as unknown as { style: { fillOpacity: number } }).style.fillOpacity =
+                  shroudOpacity;
+                item.visible = shroudCmds.length > 0;
+              }
+            }
+          },
+          true
+        );
+      }
+
+      // C. Local Live Enemy Token Mirrors + Weak-Sense Pings
+      const dynamicItemsToAdd: Item[] = [];
       for (const tok of visibleEnemyTokens) {
         const imgUrl =
           tok.tokenSnapshot?.imageUrl || buildFallbackTokenSvg(tok.name);
@@ -662,13 +720,12 @@ async function drainFogRenderQueue(): Promise<void> {
           .layer("CHARACTER")
           .disableHit(true)
           .locked(true)
-          .metadata(meta)
+          .metadata(dynamicMeta)
           .build();
-        itemsToAdd.push(mirror);
+        dynamicItemsToAdd.push(mirror);
       }
 
       // D. Weak / Imprecise Sense Mystery Pings (Hearing, Scent, Tremorsense, Lifesense)
-      // Rendered on POINTER layer (above FOG!) without revealing the monster's real identity!
       for (const ping of weakPings) {
         const senseMeta = WEAK_SENSE_META[ping.senseKind];
         const outerRing = buildShape()
@@ -685,7 +742,7 @@ async function drainFogRenderQueue(): Promise<void> {
           .layer("POINTER")
           .disableHit(true)
           .locked(true)
-          .metadata(meta)
+          .metadata(dynamicMeta)
           .build();
 
         const innerCore = buildShape()
@@ -699,7 +756,7 @@ async function drainFogRenderQueue(): Promise<void> {
           .layer("POINTER")
           .disableHit(true)
           .locked(true)
-          .metadata(meta)
+          .metadata(dynamicMeta)
           .build();
 
         const label = buildText()
@@ -716,15 +773,17 @@ async function drainFogRenderQueue(): Promise<void> {
           .layer("POINTER")
           .disableHit(true)
           .locked(true)
-          .metadata(meta)
+          .metadata(dynamicMeta)
           .build();
 
-        itemsToAdd.push(outerRing, innerCore, label);
+        dynamicItemsToAdd.push(outerRing, innerCore, label);
       }
 
-      await deleteAllLocalFogItems();
-      if (itemsToAdd.length > 0) {
-        await OBR.scene.local.addItems(itemsToAdd);
+      if (dynamicIdsToDelete.length > 0) {
+        await OBR.scene.local.deleteItems(dynamicIdsToDelete);
+      }
+      if (dynamicItemsToAdd.length > 0) {
+        await OBR.scene.local.addItems(dynamicItemsToAdd);
       }
       lastFogSignature = sig;
     }

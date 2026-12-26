@@ -12,7 +12,11 @@ import type {
   SheetSyncRequestPayload,
 } from "../../core/types";
 import type { ConnectorNudgePayload } from "../connector/types";
-import type { FogGlobalConfig, FogHiddenTokensPayload } from "../fog/types";
+import type {
+  FogGlobalConfig,
+  FogHiddenTokensPayload,
+  TokenMoveRequestPayload,
+} from "../fog/types";
 
 type Listener<T> = (payload: T) => void;
 
@@ -32,6 +36,7 @@ const localListeners = {
   fogConfig: new Set<Listener<FogGlobalConfig>>(),
   fogHiddenTokens: new Set<Listener<FogHiddenTokensPayload>>(),
   fogSyncRequest: new Set<Listener<{ playerId: string }>>(),
+  tokenMoveRequest: new Set<Listener<TokenMoveRequestPayload>>(),
 };
 
 export async function broadcastSaveRequested(
@@ -227,6 +232,20 @@ export async function broadcastFogSyncRequest(
     );
   } else {
     localListeners.fogSyncRequest.forEach((fn) => fn(payload));
+  }
+}
+
+export async function broadcastTokenMoveRequest(
+  payload: TokenMoveRequestPayload
+): Promise<void> {
+  if (OBR.isAvailable && OBR.isReady) {
+    await OBR.broadcast.sendMessage(
+      BROADCAST_CHANNELS.TOKEN_MOVE_REQUEST,
+      payload,
+      { destination: "ALL" }
+    );
+  } else {
+    localListeners.tokenMoveRequest.forEach((fn) => fn(payload));
   }
 }
 
@@ -520,6 +539,27 @@ export function subscribeFogSyncRequest(
 
   return () => {
     localListeners.fogSyncRequest.delete(handler);
+    unsubObr?.();
+  };
+}
+
+export function subscribeTokenMoveRequest(
+  handler: Listener<TokenMoveRequestPayload>
+): () => void {
+  localListeners.tokenMoveRequest.add(handler);
+  let unsubObr: (() => void) | undefined;
+
+  if (OBR.isAvailable && OBR.isReady) {
+    unsubObr = OBR.broadcast.onMessage(
+      BROADCAST_CHANNELS.TOKEN_MOVE_REQUEST,
+      (event) => {
+        handler(event.data as TokenMoveRequestPayload);
+      }
+    );
+  }
+
+  return () => {
+    localListeners.tokenMoveRequest.delete(handler);
     unsubObr?.();
   };
 }

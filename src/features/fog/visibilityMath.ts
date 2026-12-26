@@ -640,3 +640,86 @@ export function resolvePlayerViewerTokenIds(params: {
 
   return owned;
 }
+
+export interface EvaluatedClickMove {
+  fromCell: { gx: number; gy: number };
+  toCell: { gx: number; gy: number };
+  snappedPosition: FogPoint;
+  distanceFt: number;
+  blockedByWall: boolean;
+  facingRotationDeg: number;
+}
+
+/**
+ * Pure PF2e 5-10-5 Click-to-Move path evaluator:
+ * - Snaps the target pointer to the nearest grid square center,
+ * - Calculates exact PF2e 5-10-5 movement distance in feet,
+ * - Checks wall/closed-door obstruction along the straight path,
+ * - Computes token rotation so the token faces its movement direction.
+ */
+export function evaluateClickMovePath(params: {
+  fromPosition: FogPoint;
+  targetPointer: FogPoint;
+  dpi: number;
+  walls: FogWallSegment[];
+  blockThroughWalls: boolean;
+  facingOffsetDeg: number;
+  currentRotationDeg: number;
+}): EvaluatedClickMove {
+  const {
+    fromPosition,
+    targetPointer,
+    dpi,
+    walls,
+    blockThroughWalls,
+    facingOffsetDeg,
+    currentRotationDeg,
+  } = params;
+  const safeDpi = dpi > 0 ? dpi : 150;
+  const fromCell = {
+    gx: Math.floor(fromPosition.x / safeDpi),
+    gy: Math.floor(fromPosition.y / safeDpi),
+  };
+  const toCell = {
+    gx: Math.floor(targetPointer.x / safeDpi),
+    gy: Math.floor(targetPointer.y / safeDpi),
+  };
+  const snappedPosition: FogPoint = {
+    x: toCell.gx * safeDpi + safeDpi / 2,
+    y: toCell.gy * safeDpi + safeDpi / 2,
+  };
+
+  const dxCells = Math.abs(toCell.gx - fromCell.gx);
+  const dyCells = Math.abs(toCell.gy - fromCell.gy);
+  const diagonals = Math.min(dxCells, dyCells);
+  const straights = Math.max(dxCells, dyCells) - diagonals;
+  // Exact PF2e 5-10-5 alternating diagonal distance: every 2nd diagonal costs +5 extra ft
+  const distanceFt = (straights + diagonals + Math.floor(diagonals / 2)) * 5;
+
+  const sameCell = fromCell.gx === toCell.gx && fromCell.gy === toCell.gy;
+  const blockedByWall =
+    !sameCell &&
+    blockThroughWalls &&
+    !hasLineOfSight(fromPosition, snappedPosition, walls);
+
+  let facingRotationDeg = currentRotationDeg;
+  if (!sameCell) {
+    const moveAngleDeg =
+      (Math.atan2(
+        snappedPosition.y - fromPosition.y,
+        snappedPosition.x - fromPosition.x
+      ) *
+        180) /
+      Math.PI;
+    facingRotationDeg = normalizeAngleDeg(moveAngleDeg - facingOffsetDeg);
+  }
+
+  return {
+    fromCell,
+    toCell,
+    snappedPosition,
+    distanceFt,
+    blockedByWall,
+    facingRotationDeg,
+  };
+}

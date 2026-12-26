@@ -25,6 +25,7 @@ export const BROADCAST_CHANNELS = {
   FOG_CONFIG_SYNC: `${EXTENSION_ID}/fog-config-sync`,
   FOG_HIDDEN_TOKENS_SYNC: `${EXTENSION_ID}/fog-hidden-tokens-sync`,
   FOG_SYNC_REQUEST: `${EXTENSION_ID}/fog-sync-request`,
+  TOKEN_MOVE_REQUEST: `${EXTENSION_ID}/token-move-request`,
 } as const;
 
 export const CONTEXT_MENU_ID = `${EXTENSION_ID}/log-action-on-target`;

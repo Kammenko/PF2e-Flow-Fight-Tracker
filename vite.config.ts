@@ -115,6 +115,9 @@ function obrManifestBasePlugin(base: string): Plugin {
       const manifest = {
         ...rawManifest,
         icon: prefixPath(rawManifest.icon),
+        background_url: rawManifest.background_url
+          ? prefixPath(rawManifest.background_url)
+          : undefined,
         action: {
           ...rawManifest.action,
           icon: prefixPath(rawManifest.action.icon),
@@ -137,6 +140,14 @@ export default defineConfig(({ command }) => {
   return {
     base,
     plugins: [react(), sheetProxyPlugin(), obrManifestBasePlugin(base)],
+    build: {
+      rollupOptions: {
+        input: {
+          main: "index.html",
+          background: "background.html",
+        },
+      },
+    },
     server: {
       port: 5173,
       cors: true,

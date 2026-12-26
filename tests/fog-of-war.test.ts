@@ -5,6 +5,7 @@ import {
   computeUnexploredCellRuns,
   computeVisibleGridCells,
   detectWeakSensePings,
+  evaluateClickMovePath,
   filterVisibleHiddenTokens,
   hasLineOfSight,
   inferPf2eVisionRangeFt,
@@ -486,5 +487,46 @@ describe("Weak / Imprecise Senses (Hearing, Scent, Tremorsense)", () => {
       sceneTokens: [{ id: "tok-bob", createdUserId: "gm" }],
     });
     assert.deepEqual(Array.from(fallbackOnly), ["tok-bob"]);
+  });
+});
+
+describe("Click-to-Move Path Validation & Facing", () => {
+  it("snaps destination to grid center, computes PF2e 5-10-5 distance, checks wall collision, and faces travel direction", () => {
+    const dpi = 100;
+    const wall: FogWallSegment = {
+      wallId: "w-1",
+      a: { x: 200, y: -100 },
+      b: { x: 200, y: 300 },
+      blocking: true,
+    };
+
+    // Diagonal move 2 squares SE: (0,0) -> (2,2) = 5 + 10 = 15 ft, unblocked when no wall
+    const openMove = evaluateClickMovePath({
+      fromPosition: { x: 50, y: 50 },
+      targetPointer: { x: 240, y: 260 },
+      dpi,
+      walls: [],
+      blockThroughWalls: true,
+      facingOffsetDeg: -90,
+      currentRotationDeg: 0,
+    });
+    assert.deepEqual(openMove.toCell, { gx: 2, gy: 2 });
+    assert.deepEqual(openMove.snappedPosition, { x: 250, y: 250 });
+    assert.equal(openMove.distanceFt, 15);
+    assert.equal(openMove.blockedByWall, false);
+    // Moving SE (+45 deg screen) with Top-facing token (-90 offset) -> rotation 135 deg
+    assert.equal(Math.round(openMove.facingRotationDeg), 135);
+
+    // Same move with wall at x=200 -> blocked!
+    const blockedMove = evaluateClickMovePath({
+      fromPosition: { x: 50, y: 50 },
+      targetPointer: { x: 240, y: 260 },
+      dpi,
+      walls: [wall],
+      blockThroughWalls: true,
+      facingOffsetDeg: -90,
+      currentRotationDeg: 0,
+    });
+    assert.equal(blockedMove.blockedByWall, true);
   });
 });
