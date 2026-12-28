@@ -27,6 +27,7 @@ import type { UseFogOfWarReturn } from "./useFogOfWar";
 import {
   DEFAULT_WEAK_SENSES,
   WEAK_SENSE_META,
+  getEffectiveConeAngleDeg,
   type FogVisionMode,
   type WeakSenseEntry,
   type WeakSenseKind,
@@ -47,7 +48,7 @@ interface FogDrawerProps {
   onClose: () => void;
 }
 
-const ANGLE_PRESETS = [60, 90, 120, 180, 270, 360] as const;
+const ANGLE_PRESETS = [60, 90, 110, 120, 180, 270] as const;
 const FACING_OFFSETS = [
   { label: "Top (Up)", value: -90 },
   { label: "Right", value: 0 },
@@ -68,12 +69,12 @@ const MODE_META: Record<FogVisionMode, { label: string; desc: string }> = {
     desc: "Dynamic fog disabled. Normal Owlbear map behavior.",
   },
   directional_individual: {
-    label: "Directional (Per-Player)",
-    desc: "Players see only through their own token's facing cone. GM view stays 100% clear.",
+    label: "Per-Player Vision",
+    desc: "Players see 360° line-of-sight from their own token (or facing cone if directional house rule is enabled). GM view stays 100% clear.",
   },
   directional_shared: {
     label: "Shared Party Vision",
-    desc: "Players share combined directional cones across all party tokens. GM view stays 100% clear.",
+    desc: "Players share combined 360° line-of-sight across all party tokens (or facing cones if enabled). GM view stays 100% clear.",
   },
   reveal_all: {
     label: "Everyone Sees Everything",
@@ -198,7 +199,7 @@ export function FogDrawer({
                 const displayName =
                   sheet?.name ?? ov?.label ?? tok?.name ?? "Your Token";
                 const isBlinded = ov?.enabled === false;
-                const myAngle = ov?.coneAngleDeg ?? config.defaultConeAngleDeg;
+                const myAngle = getEffectiveConeAngleDeg(config, ov);
                 const myRangeFt =
                   ov?.rangeFt ??
                   inferPf2eVisionRangeFt(sheet, config.defaultRangeFt);
@@ -377,7 +378,7 @@ export function FogDrawer({
                   }`}
                   onClick={() => fog.setMode("directional_individual")}
                 >
-                  <Eye size={11} /> Directional (Per-Player)
+                  <Eye size={11} /> Per-Player Vision
                 </button>
                 <button
                   type="button"
@@ -417,13 +418,14 @@ export function FogDrawer({
               </div>
             </div>
 
-            {/* Global Default Vision Angle & Range */}
+            {/* Global Vision Range & Optional Directional Facing House Rule */}
             <div
               style={{
                 borderTop:
                   "1px solid var(--border-subtle, rgba(255,255,255,0.08))",
                 paddingTop: 8,
               }}
+              className="stack-xs"
             >
               <div
                 style={{
@@ -432,94 +434,117 @@ export function FogDrawer({
                   alignItems: "center",
                 }}
               >
-                <span className="field-label">
-                  Default Vision Cone Angle (All Players)
-                </span>
+                <span className="field-label">Vision &amp; Facing</span>
                 <span className="pill-badge">
-                  {config.defaultConeAngleDeg >= 360
-                    ? "360° Full"
-                    : `${config.defaultConeAngleDeg}°`}
+                  {config.directionalVisionEnabled
+                    ? `Directional · ${config.defaultConeAngleDeg}°`
+                    : "360° PF2e RAW"}
                 </span>
               </div>
-              <div
-                className="btn-row"
-                style={{ flexWrap: "wrap", gap: 4, marginBottom: 6 }}
-              >
-                {ANGLE_PRESETS.map((deg) => (
-                  <button
-                    key={deg}
-                    type="button"
-                    className={`btn btn-xs ${
-                      config.defaultConeAngleDeg === deg
-                        ? "btn-primary"
-                        : "btn-secondary"
-                    }`}
-                    onClick={() => fog.updateConfig({ defaultConeAngleDeg: deg })}
-                  >
-                    {deg === 360 ? "360°" : `${deg}°`}
-                  </button>
-                ))}
-              </div>
-              <input
-                type="range"
-                min={30}
-                max={360}
-                step={5}
-                value={config.defaultConeAngleDeg}
-                onChange={(e) =>
-                  fog.updateConfig({
-                    defaultConeAngleDeg: Number(e.target.value),
-                  })
-                }
-                style={{ width: "100%" }}
-                aria-label="Default vision cone angle in degrees"
-              />
 
-              <div className="two-col" style={{ marginTop: 6 }}>
-                <div>
-                  <label className="field-label" htmlFor="fog-range-ft">
-                    Default Range (ft)
-                  </label>
+              <div>
+                <label className="field-label" htmlFor="fog-range-ft">
+                  Default Range (ft)
+                </label>
+                <input
+                  id="fog-range-ft"
+                  type="number"
+                  min={10}
+                  max={300}
+                  step={5}
+                  className="input input-xs"
+                  value={config.defaultRangeFt}
+                  onChange={(e) =>
+                    fog.updateConfig({
+                      defaultRangeFt: Math.max(
+                        10,
+                        Math.min(300, Number(e.target.value) || 60)
+                      ),
+                    })
+                  }
+                />
+              </div>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={Boolean(config.directionalVisionEnabled)}
+                  onChange={(e) =>
+                    fog.updateConfig({
+                      directionalVisionEnabled: e.target.checked,
+                      defaultConeAngleDeg:
+                        e.target.checked && config.defaultConeAngleDeg >= 360
+                          ? 110
+                          : config.defaultConeAngleDeg,
+                    })
+                  }
+                />
+                <span>
+                  Enable directional facing cones{" "}
+                  <span className="row-sub">(optional — PF2e RAW is 360°)</span>
+                </span>
+              </label>
+
+              {config.directionalVisionEnabled && (
+                <div className="stack-xs" style={{ paddingLeft: 4 }}>
+                  <div
+                    className="btn-row"
+                    style={{ flexWrap: "wrap", gap: 4 }}
+                  >
+                    {ANGLE_PRESETS.map((deg) => (
+                      <button
+                        key={deg}
+                        type="button"
+                        className={`btn btn-xs ${
+                          config.defaultConeAngleDeg === deg
+                            ? "btn-primary"
+                            : "btn-secondary"
+                        }`}
+                        onClick={() =>
+                          fog.updateConfig({ defaultConeAngleDeg: deg })
+                        }
+                      >
+                        {deg}°
+                      </button>
+                    ))}
+                  </div>
                   <input
-                    id="fog-range-ft"
-                    type="number"
-                    min={10}
+                    type="range"
+                    min={30}
                     max={300}
                     step={5}
-                    className="input input-xs"
-                    value={config.defaultRangeFt}
+                    value={Math.min(300, config.defaultConeAngleDeg)}
                     onChange={(e) =>
                       fog.updateConfig({
-                        defaultRangeFt: Math.max(
-                          10,
-                          Math.min(300, Number(e.target.value) || 60)
-                        ),
+                        defaultConeAngleDeg: Number(e.target.value),
                       })
                     }
+                    style={{ width: "100%" }}
+                    aria-label="Default vision cone angle in degrees"
                   />
+                  <div>
+                    <label className="field-label" htmlFor="fog-facing-offset">
+                      Default Token Art Faces
+                    </label>
+                    <select
+                      id="fog-facing-offset"
+                      className="select"
+                      value={config.defaultFacingOffsetDeg}
+                      onChange={(e) =>
+                        fog.updateConfig({
+                          defaultFacingOffsetDeg: Number(e.target.value),
+                        })
+                      }
+                    >
+                      {FACING_OFFSETS.map((o) => (
+                        <option key={o.value} value={o.value}>
+                          {o.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
-                <div>
-                  <label className="field-label" htmlFor="fog-facing-offset">
-                    Default Art Faces
-                  </label>
-                  <select
-                    id="fog-facing-offset"
-                    className="select"
-                    value={config.defaultFacingOffsetDeg}
-                    onChange={(e) =>
-                      fog.updateConfig({
-                        defaultFacingOffsetDeg: Number(e.target.value),
-                      })
-                    }
-                  >
-                    {FACING_OFFSETS.map((o) => (
-                      <option key={o.value} value={o.value}>
-                        {o.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+              )}
             </div>
 
             {/* Global Default Weak / Imprecise Senses */}
@@ -763,30 +788,34 @@ export function FogDrawer({
                         <div
                           style={{
                             display: "grid",
-                            gridTemplateColumns: "1fr 1fr 1fr",
+                            gridTemplateColumns: config.directionalVisionEnabled
+                              ? "1fr 1fr 1fr"
+                              : "1fr",
                             gap: 6,
                           }}
                         >
-                          <div>
-                            <div className="row-sub">Angle (°)</div>
-                            <input
-                              type="number"
-                              min={30}
-                              max={360}
-                              step={10}
-                              className="input input-xs"
-                              value={angleVal}
-                              disabled={!isEnabled}
-                              onChange={(e) =>
-                                fog.setTokenOverride(tid, {
-                                  coneAngleDeg: Math.max(
-                                    30,
-                                    Math.min(360, Number(e.target.value) || 110)
-                                  ),
-                                })
-                              }
-                            />
-                          </div>
+                          {config.directionalVisionEnabled && (
+                            <div>
+                              <div className="row-sub">Angle (°)</div>
+                              <input
+                                type="number"
+                                min={30}
+                                max={360}
+                                step={10}
+                                className="input input-xs"
+                                value={angleVal}
+                                disabled={!isEnabled}
+                                onChange={(e) =>
+                                  fog.setTokenOverride(tid, {
+                                    coneAngleDeg: Math.max(
+                                      30,
+                                      Math.min(360, Number(e.target.value) || 110)
+                                    ),
+                                  })
+                                }
+                              />
+                            </div>
+                          )}
                           <div>
                             <div className="row-sub">Range (ft)</div>
                             <input
@@ -807,25 +836,27 @@ export function FogDrawer({
                               }
                             />
                           </div>
-                          <div>
-                            <div className="row-sub">Art Faces</div>
-                            <select
-                              className="select"
-                              value={offsetVal}
-                              disabled={!isEnabled}
-                              onChange={(e) =>
-                                fog.setTokenOverride(tid, {
-                                  facingOffsetDeg: Number(e.target.value),
-                                })
-                              }
-                            >
-                              {FACING_OFFSETS.map((o) => (
-                                <option key={o.value} value={o.value}>
-                                  {o.label}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
+                          {config.directionalVisionEnabled && (
+                            <div>
+                              <div className="row-sub">Art Faces</div>
+                              <select
+                                className="select"
+                                value={offsetVal}
+                                disabled={!isEnabled}
+                                onChange={(e) =>
+                                  fog.setTokenOverride(tid, {
+                                    facingOffsetDeg: Number(e.target.value),
+                                  })
+                                }
+                              >
+                                {FACING_OFFSETS.map((o) => (
+                                  <option key={o.value} value={o.value}>
+                                    {o.label}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
                         </div>
 
                         {/* Per-Token Weak Senses */}
@@ -1015,16 +1046,18 @@ export function FogDrawer({
                 />
                 <span>Block Click-to-Move through walls &amp; closed doors</span>
               </label>
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={config.autoFaceOnMove !== false}
-                  onChange={(e) =>
-                    fog.updateConfig({ autoFaceOnMove: e.target.checked })
-                  }
-                />
-                <span>Auto-turn token facing toward movement direction</span>
-              </label>
+              {config.directionalVisionEnabled && (
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={Boolean(config.autoFaceOnMove)}
+                    onChange={(e) =>
+                      fog.updateConfig({ autoFaceOnMove: e.target.checked })
+                    }
+                  />
+                  <span>Auto-turn token facing toward movement direction</span>
+                </label>
+              )}
               <div className="btn-row" style={{ flexWrap: "wrap", gap: 6 }}>
                 <button
                   type="button"

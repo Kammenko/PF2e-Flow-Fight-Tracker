@@ -3,7 +3,7 @@
 A **decoupled, event/command-based, 2-way sync contract** between **PF2e Flow Fight Tracker** (Owlbear Rodeo 2.0 extension) and external battle/encounter trackers—aligned with **Party Hub** (`Django 5.2 + SQLite + HTMX`, PR #1 / `docs/owlbear-integration.md`) while keeping standalone/non-Hub mode completely independent.
 
 - **Zero tight coupling:** Neither app hosts the other or knows the other's internals.
-- **Strict 10-command allowlist:** Only explicitly listed commands are accepted; any unknown `type` MUST be rejected (`400 UNSUPPORTED_COMMAND`).
+- **Strict command allowlist (10 live + `REPORT_ACTION` ready for Hub Step 6–7):** Only explicitly listed commands are accepted; any unknown `type` MUST be rejected (`400 UNSUPPORTED_COMMAND`).
 - **Per-user server authority (NO GM-only relay):** Both GM and players authenticate with their own personal **Bearer token** (`Authorization: Bearer <token>`). Nobody re-broadcasts Hub fight snapshots over `OBR.broadcast`—clients only emit an empty `CONNECTOR_NUDGE` signal so peers refetch directly from Hub.
 - **Sent means shown:** Both GM and players receive the player-filtered view (`encounters/player.py`) with two GM-only exceptions: exact HP for all PCs, and `hiddenTurn: boolean` when a hidden creature is acting.
 - **Two pluggable transports, one JSON contract:**
@@ -194,7 +194,7 @@ Lowercase keys mapping to integer value or `null` (`{ "frightened": 2, "prone": 
 
 ---
 
-## 4. Strict 10-Command Allowlist (`POST /commands` or WS Message)
+## 4. Strict Command Allowlist (`POST /commands` or WS Message)
 
 Every command uses one envelope:
 ```json
@@ -221,6 +221,7 @@ Every command uses one envelope:
 | `SUBMIT_INITIATIVE` | **Player only** (own PC, `round === 0`) | `{ fightId, combatantId, value: number }` | Sets own PC's initiative before combat begins. |
 | `SET_TEMP_HP` | **Player only** (own PC only) | `{ fightId, combatantId, tempHp: number }` | Sets temporary HP directly (`tempHp >= 0`). |
 | `END_TURN` | **Player only** (own PC, `canEndTurn === true`) | `{ fightId, expectedCurrentId: string, expectedRound: number }` | Ends own PC's turn if concurrency guards match; otherwise `409 STALE_TURN` with fresh `state`. |
+| `REPORT_ACTION` *(Hub Step 6–7)* | **Player** (own PC) / **GM** | `{ fightId, actorId, name, damage: [{ amount, type }], targets: string[], save?: { type: "reflex" \| "fortitude" \| "will", dc: number, basic: boolean }, attack?: { die: number, total: number } }` | Reports a Strike or Area action to Hub so the GM reconciles saves/IWR/damage on Hub and Hub bumps `version` for everyone. Client handles `400 UNSUPPORTED_COMMAND` gracefully until enabled on Hub. |
 
 `ROLL_INITIATIVE`, `TOGGLE_VISIBILITY`, and `LOG_COMBAT_EVENT` are **removed** on Hub and excluded from the allowlist.
 

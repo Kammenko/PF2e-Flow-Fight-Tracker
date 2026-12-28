@@ -13,8 +13,24 @@ import {
   Plug,
   Eye,
   Mountain,
+  Menu,
+  RefreshCw,
+  WifiOff,
+  SlidersHorizontal,
 } from "lucide-react";
 import { LOGO_URL } from "./core/constants";
+import {
+  APP_THEMES,
+  applyTheme,
+  loadSavedTheme,
+  type AppThemeId,
+} from "./core/theme";
+import {
+  COMPACT_MAP_PICK_WIDTH,
+  DEFAULT_POPOVER_WIDTH,
+  setObrPopoverWidth,
+  setObrTurnBadge,
+} from "./features/obr/actionChrome";
 import { createDefaultFightSession, localStore } from "./core/storage";
 import {
   isCloudSyncConfigured,
@@ -82,6 +98,7 @@ import {
   clearAllCastFlashes,
   registerAoeTool,
   renderCastFlash,
+  type AoeAreaCapturedEvent,
   type AoeLivePreviewState,
 } from "./features/aoe/aoeTool";
 import {
@@ -102,6 +119,8 @@ import {
 } from "./features/combat/undoStack";
 import { PathbuilderPanel } from "./features/pathbuilder/PathbuilderPanel";
 import { CombatActionPanel } from "./features/combat/CombatActionPanel";
+import { QuickActionsPanel } from "./features/combat/QuickActionsPanel";
+import type { QuickTargetOption } from "./features/combat/quickActionHelpers";
 import { TenMinRestModal } from "./features/combat/TenMinRestModal";
 import { applyDailyPrep, applyTenMinuteRest } from "./features/combat/restUtils";
 import { GmSaveQueue } from "./features/gm/GmSaveQueue";
@@ -206,6 +225,13 @@ export function App() {
   const [connectorOpen, setConnectorOpen] = useState<boolean>(false);
   const [fogOpen, setFogOpen] = useState<boolean>(false);
   const [terrainOpen, setTerrainOpen] = useState<boolean>(false);
+  const [appTheme, setAppTheme] = useState<AppThemeId>(() => loadSavedTheme());
+  const [menuOpen, setMenuOpen] = useState<boolean>(false);
+  const [useFullCombatPanel, setUseFullCombatPanel] = useState<boolean>(false);
+  const [capturedArea, setCapturedArea] = useState<AoeAreaCapturedEvent | null>(
+    null
+  );
+  const menuRef = useRef<HTMLDivElement | null>(null);
   const [movementMode, setMovementModeState] = useState<MovementMode>("land");
   const [activeMovementCheck, setActiveMovementCheck] =
     useState<RequiredMovementCheck | null>(null);
@@ -315,6 +341,30 @@ export function App() {
       saveCampaignCode(obr.roomId);
     }
   }, [obr.roomId, cloudCampaignCode]);
+
+  // Apply and persist Stitch PF2e visual theme
+  useEffect(() => {
+    applyTheme(appTheme);
+  }, [appTheme]);
+
+  // Close header menu dropdown on outside click or Escape
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (ev: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(ev.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
 
   // Enforce role-appropriate tabs (Players see only Combat & Sheet; GM sees Combat, Party, Saves, Flow)
   useEffect(() => {
@@ -440,6 +490,10 @@ export function App() {
       playerId: obr.playerId,
       onPreviewUpdate: setAoePreview,
       onToolActiveChange: setIsAoeToolActive,
+      onAreaCaptured: (captured) => {
+        setCapturedArea(captured);
+        setActiveTab("combat");
+      },
       onCastCommitted: (payload, actionCost) => {
         const key = payload.casterCharacterKey || "default";
         setTurnEconomyByChar((prev) => {
@@ -2867,7 +2921,7 @@ export function App() {
   );
 
   const handlePlayerEndTurnRelay = useCallback(() => {
-    if (isGm || !activeCharacter) return;
+    if (isGm) return;
 
     const conn = connectorRef.current;
     if (conn.isConnected) {
@@ -2875,10 +2929,12 @@ export function App() {
       if (!fs || fs.canEndTurn !== true || !fs.currentCombatantId) {
         return;
       }
+    } else if (!activeCharacter) {
+      return;
     }
 
     // PF2e Fly rule: ending your turn airborne without taking a Fly action causes you to fall!
-    if (activeCharacter.linkedTokenId) {
+    if (activeCharacter?.linkedTokenId) {
       const altState = terrainRef.current?.altitudes[activeCharacter.linkedTokenId];
       const tok = obr.sceneTokens.find((t) => t.id === activeCharacter.linkedTokenId);
       if (altState && altState.elevationFt > 0 && tok) {
@@ -2933,6 +2989,7 @@ export function App() {
       return;
     }
 
+    if (!activeCharacter) return;
     void broadcastPlayerEndTurn({
       characterKey: activeCharacter.characterKey,
       characterName: activeCharacter.name,
@@ -3095,6 +3152,164 @@ export function App() {
     }
   }, [isGm, currentPhase, activeTab, pendingSaves.length]);
 
+  // Owlbear toolbar "!" badge when it is this player's active turn (even while popover is closed)
+  const isMyTurnForBadge = useMemo(() => {
+    if (isGm || currentPhase !== "combat") return false;
+    if (connector.isConnected) {
+      return connector.fightState?.canEndTurn === true;
+    }
+    const snap = effectivePlayerSnapshot;
+    if (!snap || snap.combatants.length === 0 || !snap.activeTurnCombatantId) {
+      return false;
+    }
+    const activeC = snap.combatants.find(
+      (c) => c.id === snap.activeTurnCombatantId
+    );
+    if (!activeC) return false;
+    return visiblePlayerSheets.some(
+      (s) =>
+        (s.characterKey && activeC.characterKey === s.characterKey) ||
+        s.name.trim().toLowerCase() === activeC.name.trim().toLowerCase()
+    );
+  }, [
+    isGm,
+    currentPhase,
+    connector.isConnected,
+    connector.fightState?.canEndTurn,
+    effectivePlayerSnapshot,
+    visiblePlayerSheets,
+  ]);
+
+  useEffect(() => {
+    if (!obr.isReady) return;
+    void setObrTurnBadge(isMyTurnForBadge);
+  }, [obr.isReady, isMyTurnForBadge]);
+
+  // Auto-narrow OBR popover while placing an AoE, painting terrain, or drawing vision walls
+  useEffect(() => {
+    if (!obr.isReady) return;
+    const isMapToolActive =
+      isAoeToolActive || terrain.isPainting || fog.drawingMode !== "none";
+    void setObrPopoverWidth(
+      isMapToolActive ? COMPACT_MAP_PICK_WIDTH : DEFAULT_POPOVER_WIDTH
+    );
+  }, [obr.isReady, isAoeToolActive, terrain.isPainting, fog.drawingMode]);
+
+  // Combatants & acting actor for simplified Freehand Strike | Area panel
+  const quickActionCombatants = useMemo<QuickTargetOption[]>(() => {
+    if (connector.isConnected && connector.fightState) {
+      const fid = connector.fightState.fightId;
+      return connector.fightState.combatants.map((c) => {
+        const placement = connector.placements[`${fid}:${c.id}`];
+        return {
+          id: c.id,
+          name: c.name,
+          kind: c.kind,
+          linkedTokenId: placement?.linkedTokenId,
+          isOwnedByMe: c.isOwnedByMe,
+          isDefeated: c.isDefeated,
+        };
+      });
+    }
+    if (isGm && activeBattle) {
+      return activeBattle.combatants.map((c) => ({
+        id: c.id,
+        name: c.name,
+        kind: c.side === "pc" ? "pc" : "creature",
+        linkedTokenId: c.linkedTokenId,
+        isDefeated: c.isDefeated,
+      }));
+    }
+    if (!isGm && effectivePlayerSnapshot) {
+      return effectivePlayerSnapshot.combatants.map((c) => ({
+        id: c.id,
+        name: c.name,
+        kind: c.side === "pc" ? "pc" : "creature",
+        linkedTokenId: c.linkedTokenId,
+        isOwnedByMe: c.isOwnedByMe,
+        isDefeated: c.isDefeated,
+      }));
+    }
+    return obr.sceneTokens.map((t) => ({
+      id: t.id,
+      name: t.name,
+      kind: "creature",
+      linkedTokenId: t.id,
+    }));
+  }, [
+    connector.isConnected,
+    connector.fightState,
+    connector.placements,
+    isGm,
+    activeBattle,
+    effectivePlayerSnapshot,
+    obr.sceneTokens,
+  ]);
+
+  const quickActor = useMemo(() => {
+    if (connector.isConnected && connector.fightState) {
+      const fs = connector.fightState;
+      const fid = fs.fightId;
+      if (isGm) {
+        const chosen =
+          (activeNpcCombatant?.externalId
+            ? fs.combatants.find((c) => c.id === activeNpcCombatant.externalId)
+            : undefined) ??
+          fs.combatants.find((c) => c.id === fs.currentCombatantId) ??
+          fs.combatants[0];
+        return {
+          id: chosen?.id ?? "",
+          name: chosen?.name ?? "GM",
+          tokenId: chosen
+            ? connector.placements[`${fid}:${chosen.id}`]?.linkedTokenId
+            : undefined,
+        };
+      }
+      const owned =
+        fs.combatants.find((c) => c.kind === "pc" && c.isOwnedByMe) ??
+        (activeCharacter
+          ? fs.combatants.find(
+              (c) =>
+                c.name.trim().toLowerCase() ===
+                activeCharacter.name.trim().toLowerCase()
+            )
+          : undefined) ??
+        fs.combatants.find((c) => c.id === fs.currentCombatantId);
+      return {
+        id: owned?.id ?? "",
+        name: owned?.name ?? activeCharacter?.name ?? obr.playerName,
+        tokenId:
+          (owned
+            ? connector.placements[`${fid}:${owned.id}`]?.linkedTokenId
+            : undefined) ?? activeCharacter?.linkedTokenId,
+      };
+    }
+    return {
+      id: effectiveCombatSheet?.characterKey ?? "actor",
+      name: effectiveCombatSheet?.name ?? obr.playerName,
+      tokenId: effectiveCombatSheet?.linkedTokenId,
+    };
+  }, [
+    connector.isConnected,
+    connector.fightState,
+    connector.placements,
+    isGm,
+    activeNpcCombatant,
+    activeCharacter,
+    effectiveCombatSheet,
+    obr.playerName,
+  ]);
+
+  const showOfflineBanner = Boolean(
+    connector.fightState && (connector.status === "error" || connector.error)
+  );
+  const offlineSyncedTime = connector.lastSyncedAt
+    ? new Date(connector.lastSyncedAt).toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+      })
+    : "";
+
   const activeSessionBeatsCount = activeFightSession?.events.length ?? 0;
 
   return (
@@ -3102,103 +3317,236 @@ export function App() {
       <header className="app-header">
         <div className="brand">
           <img src={LOGO_URL} alt="" className="brand-icon" />
-          <div>
-            <h1 className="brand-title">PF2e Flow Fight Tracker</h1>
+          <div style={{ minWidth: 0 }}>
+            <h1 className="brand-title">
+              {connector.isConnected ? "Fight" : "PF2e Flow"}
+            </h1>
             <div className="brand-sub">
-              {obr.isObrAvailable ? `OBR · ${obr.role}` : `Standalone Preview · ${obr.role}`}
-              {!isGm && activeCharacter ? ` · ${activeCharacter.name}` : ""}
-              {isGm
-                ? ` · ${obr.partyPlayers.length} player${obr.partyPlayers.length === 1 ? "" : "s"}`
-                : ""}
               {currentPhase === "free_roam"
-                ? " · Free Roam"
+                ? "Free Roam"
                 : currentPhase === "initiative"
-                ? " · Initiative"
-                : ` · Round ${isGm ? activeBattle?.round ?? 1 : effectivePlayerSnapshot?.round ?? 1}`}
+                ? "Initiative"
+                : `Round ${isGm ? activeBattle?.round ?? 1 : effectivePlayerSnapshot?.round ?? 1}`}
+              {!isGm && quickActor.name ? ` · ${quickActor.name}` : ""}
+              {isGm ? ` · ${obr.role}` : ""}
             </div>
           </div>
         </div>
 
-        <div className="btn-row">
+        <div className="btn-row" ref={menuRef}>
           {!obr.isObrAvailable && (
             <button
               type="button"
-              className="btn btn-secondary btn-xs"
+              className="header-status-pill"
               onClick={() => obr.setSimulatedRole(isGm ? "PLAYER" : "GM")}
-              title="Switch between Player and GM view in standalone browser preview"
+              title="Switch between Player and GM view in standalone preview"
             >
-              Role: {obr.role}
+              {obr.role}
             </button>
           )}
+
           <button
             type="button"
-            className={`btn btn-xs ${
-              terrain.zones.length > 0 ? "btn-secondary" : "btn-ghost"
-            }`}
-            onClick={() => setTerrainOpen(true)}
-            title="Terrain, Holes/Heights, Speeds & 3D Elevation"
-          >
-            <Mountain size={12} />{" "}
-            {terrain.zones.length > 0
-              ? `Map (${terrain.zones.length})`
-              : "Map"}
-          </button>
-          <button
-            type="button"
-            className={`btn btn-xs ${
-              fog.config.mode !== "off" ? "btn-secondary" : "btn-ghost"
-            }`}
-            onClick={() => setFogOpen(true)}
-            title="Dynamic Directional Fog of War & Vision"
-          >
-            <Eye size={12} />{" "}
-            {fog.config.mode === "directional_individual" ||
-            fog.config.mode === "directional_shared"
-              ? !isGm && fog.activeViewerTokenIds.length === 0
-                ? "Fog · Pick Token"
-                : `Fog ${fog.config.defaultConeAngleDeg}°`
-              : fog.config.mode === "reveal_all"
-              ? "Reveal All"
-              : "Fog"}
-          </button>
-          <button
-            type="button"
-            className={`btn btn-xs ${
-              connector.isConnected ? "btn-secondary" : "btn-ghost"
-            }`}
+            className="header-status-pill"
             onClick={() => setConnectorOpen(true)}
             title={
               connector.isConnected
-                ? `Connected to ${connector.me?.serverName ?? "Battle Connector"} (${connector.config.transport.toUpperCase()})`
+                ? `Connected to ${connector.me?.serverName ?? "Hub"} (${connector.config.transport.toUpperCase()})`
                 : connector.error
                 ? `Hub error: ${connector.error}`
-                : "Connect your personal Party Hub / Battle Tracker token"
+                : "Connect to Party Hub"
             }
           >
-            <Plug size={12} />{" "}
-            {connector.isConnected
-              ? "Hub Live"
-              : connector.status === "error"
-              ? "Hub Error"
-              : "Connect"}
+            <span
+              className={`status-dot ${
+                connector.status === "error" || connector.error
+                  ? "status-dot-err"
+                  : connector.isConnected
+                  ? "status-dot-ok"
+                  : "status-dot-off"
+              }`}
+            />
+            <span>
+              {connector.status === "error" || (connector.isConnected && connector.error)
+                ? "Hub offline"
+                : connector.isConnected
+                ? "Hub connected"
+                : "Connect"}
+            </span>
           </button>
+
           <button
             type="button"
-            className="btn btn-ghost btn-xs"
-            onClick={() => setHelpOpen(true)}
-            aria-label="Open help guide"
-            title="Help & User Guide (?)"
+            className="header-menu-btn"
+            aria-label="Open menu"
+            aria-expanded={menuOpen}
+            onClick={() => setMenuOpen((o) => !o)}
           >
-            <HelpCircle size={13} />
+            <Menu size={17} />
           </button>
-          <button
-            type="button"
-            className="btn btn-ghost btn-xs"
-            onClick={() => setFeedbackOpen(true)}
-            title="Submit a suggestion or bug report"
-          >
-            <MessageSquarePlus size={12} /> Feedback
-          </button>
+
+          {menuOpen && (
+            <div className="header-menu-dropdown" role="menu">
+              <button
+                type="button"
+                className="header-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setTerrainOpen(true);
+                }}
+              >
+                <span className="header-menu-item-left">
+                  <Mountain size={13} /> Map &amp; Terrain
+                </span>
+                {terrain.zones.length > 0 && (
+                  <span className="badge">{terrain.zones.length}</span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                className="header-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setFogOpen(true);
+                }}
+              >
+                <span className="header-menu-item-left">
+                  <Eye size={13} /> Fog &amp; Vision
+                </span>
+                <span className="badge">
+                  {fog.config.mode === "off"
+                    ? "Off"
+                    : fog.config.mode === "reveal_all"
+                    ? "All"
+                    : fog.config.directionalVisionEnabled
+                    ? `${fog.config.defaultConeAngleDeg}°`
+                    : "360°"}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="header-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setConnectorOpen(true);
+                }}
+              >
+                <span className="header-menu-item-left">
+                  <Plug size={13} /> Hub Connection
+                </span>
+              </button>
+
+              {connector.isConnected && (
+                <>
+                  <div className="header-menu-divider" />
+                  {isGm ? (
+                    <>
+                      <button
+                        type="button"
+                        className="header-menu-item"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setActiveTab("party");
+                        }}
+                      >
+                        <span className="header-menu-item-left">
+                          <Users size={13} /> Party &amp; Sheets
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        className="header-menu-item"
+                        role="menuitem"
+                        onClick={() => {
+                          setMenuOpen(false);
+                          setActiveTab("flow");
+                        }}
+                      >
+                        <span className="header-menu-item-left">
+                          <Film size={13} /> Storyboard / Flow
+                        </span>
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
+                      className="header-menu-item"
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        setActiveTab("sheet");
+                      }}
+                    >
+                      <span className="header-menu-item-left">
+                        <User size={13} /> Local Pathbuilder Sheet
+                      </span>
+                    </button>
+                  )}
+                </>
+              )}
+
+              <div className="header-menu-divider" />
+
+              <button
+                type="button"
+                className="header-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setHelpOpen(true);
+                }}
+              >
+                <span className="header-menu-item-left">
+                  <HelpCircle size={13} /> Help Guide
+                </span>
+              </button>
+
+              <button
+                type="button"
+                className="header-menu-item"
+                role="menuitem"
+                onClick={() => {
+                  setMenuOpen(false);
+                  setFeedbackOpen(true);
+                }}
+              >
+                <span className="header-menu-item-left">
+                  <MessageSquarePlus size={13} /> Feedback
+                </span>
+              </button>
+
+              <div className="header-menu-divider" />
+
+              <div style={{ padding: "2px 4px" }}>
+                <div className="field-label" style={{ marginBottom: 4 }}>
+                  Theme
+                </div>
+                <div className="theme-grid">
+                  {APP_THEMES.map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      className="theme-swatch-btn"
+                      aria-pressed={appTheme === t.id}
+                      onClick={() => setAppTheme(t.id)}
+                    >
+                      <span className="theme-swatch-chip" aria-hidden="true">
+                        <span style={{ background: t.swatchLeft }} />
+                        <span style={{ background: t.swatchRight }} />
+                      </span>
+                      <span>{t.label}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </header>
 
@@ -3223,7 +3571,7 @@ export function App() {
             onClick={() => setActiveTab("battle")}
           >
             <Flame size={14} />
-            <span>Battle</span>
+            <span>{connector.isConnected ? "Fight" : "Battle"}</span>
             {currentPhase === "initiative" && (
               <span className="tab-badge">INIT</span>
             )}
@@ -3235,7 +3583,7 @@ export function App() {
           </button>
         )}
 
-        {/* Combat tab: ONLY available once battle enters active Combat rounds */}
+        {/* Actions (Combat) tab: ONLY available once battle enters active Combat rounds */}
         {currentPhase === "combat" && (
           <button
             type="button"
@@ -3243,46 +3591,54 @@ export function App() {
             onClick={() => setActiveTab("combat")}
           >
             <Swords size={14} />
-            <span>Combat</span>
+            <span>Actions</span>
           </button>
         )}
 
+        {/* Party / Sheet tab: hidden in Hub mode unless standalone or player has a local sheet */}
         {isGm ? (
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === "party" ? "tab-active" : ""}`}
-            onClick={() => setActiveTab("party")}
-          >
-            <Users size={14} />
-            <span>Party</span>
-          </button>
+          !connector.isConnected && (
+            <button
+              type="button"
+              className={`tab-btn ${activeTab === "party" ? "tab-active" : ""}`}
+              onClick={() => setActiveTab("party")}
+            >
+              <Users size={14} />
+              <span>Party</span>
+            </button>
+          )
         ) : (
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === "sheet" ? "tab-active" : ""}`}
-            onClick={() => setActiveTab("sheet")}
-          >
-            <User size={14} />
-            <span>Sheet</span>
-          </button>
+          (!connector.isConnected || visiblePlayerSheets.length > 0) && (
+            <button
+              type="button"
+              className={`tab-btn ${activeTab === "sheet" ? "tab-active" : ""}`}
+              onClick={() => setActiveTab("sheet")}
+            >
+              <User size={14} />
+              <span>Sheet</span>
+            </button>
+          )
         )}
 
-        {/* Saves tab: GM only during active combat or if pending saves exist */}
-        {isGm && (currentPhase === "combat" || pendingSaves.length > 0) && (
-          <button
-            type="button"
-            className={`tab-btn ${activeTab === "gm" ? "tab-active" : ""}`}
-            onClick={() => setActiveTab("gm")}
-          >
-            <ShieldAlert size={14} />
-            <span>Saves</span>
-            {pendingSaves.length > 0 && (
-              <span className="tab-badge">{pendingSaves.length}</span>
-            )}
-          </button>
-        )}
+        {/* Saves tab: standalone GM only during active combat or if pending saves exist */}
+        {isGm &&
+          !connector.isConnected &&
+          (currentPhase === "combat" || pendingSaves.length > 0) && (
+            <button
+              type="button"
+              className={`tab-btn ${activeTab === "gm" ? "tab-active" : ""}`}
+              onClick={() => setActiveTab("gm")}
+            >
+              <ShieldAlert size={14} />
+              <span>Saves</span>
+              {pendingSaves.length > 0 && (
+                <span className="tab-badge">{pendingSaves.length}</span>
+              )}
+            </button>
+          )}
 
-        {isGm && (
+        {/* Flow tab: standalone GM only (reachable from Menu when connected to Hub) */}
+        {isGm && !connector.isConnected && (
           <button
             type="button"
             className={`tab-btn ${activeTab === "flow" ? "tab-active" : ""}`}
@@ -3366,6 +3722,30 @@ export function App() {
         )}
 
       <main className="app-content">
+        {showOfflineBanner && (
+          <div className="offline-banner" role="alert">
+            <span className="offline-banner-text">
+              <WifiOff size={13} />
+              <span>
+                Hub offline
+                {offlineSyncedTime ? ` · showing fight as of ${offlineSyncedTime}` : ""}
+              </span>
+            </span>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => {
+                if (connector.status === "error") {
+                  void connector.connect(connector.config);
+                } else {
+                  void connector.refreshNow();
+                }
+              }}
+            >
+              <RefreshCw size={11} /> Try now
+            </button>
+          </div>
+        )}
         {isGm && terrain.pendingTriggers.length > 0 && (
           <div className="stack-xs" style={{ marginBottom: 8 }}>
             {terrain.pendingTriggers.map((trig) => {
@@ -3545,8 +3925,54 @@ export function App() {
             }
           />
         )}
-        {activeTab === "combat" && (
-          <CombatActionPanel
+        {activeTab === "combat" && !useFullCombatPanel && (
+          <QuickActionsPanel
+            isGm={isGm}
+            isHubMode={connector.isConnected}
+            hubFightId={connector.fightState?.fightId}
+            actorId={quickActor.id}
+            actorName={quickActor.name}
+            actorTokenId={quickActor.tokenId}
+            activeCharacter={effectiveCombatSheet}
+            combatants={quickActionCombatants}
+            selectedTarget={selectedTarget}
+            isObrAvailable={obr.isObrAvailable}
+            isAoeToolActive={isAoeToolActive}
+            lastCapturedArea={capturedArea}
+            onConsumeCapturedArea={() => setCapturedArea(null)}
+            turnEconomy={effectiveTurnEco}
+            onUpdateTurnEconomy={handleUpdateEffectiveTurnEconomy}
+            onEndTurn={handlePlayerEndTurnRelay}
+            endTurnDisabled={Boolean(
+              !isGm &&
+                connector.isConnected &&
+                connector.fightState?.canEndTurn !== true
+            )}
+            endTurnDisabledReason="Waiting for your turn on Hub"
+            onSendHubCommand={
+              connector.isConnected
+                ? (cmd) => connector.sendCommand(cmd)
+                : undefined
+            }
+            onLogStandaloneEvent={handleLogCombatEvent}
+            playerId={obr.playerId}
+            onSwitchToFullPanel={() => setUseFullCombatPanel(true)}
+          />
+        )}
+        {activeTab === "combat" && useFullCombatPanel && (
+          <div className="panel-stack">
+            <button
+              type="button"
+              className="qa-mode-link"
+              onClick={() => setUseFullCombatPanel(false)}
+            >
+              <SlidersHorizontal
+                size={11}
+                style={{ verticalAlign: "middle", marginRight: 4 }}
+              />
+              Switch back to simplified Strike | Area
+            </button>
+            <CombatActionPanel
             isGm={isGm}
             fightSessions={fightSessions}
             activeSessionId={activeSessionId}
@@ -3626,6 +4052,7 @@ export function App() {
             )}
             endTurnDisabledReason="Waiting for your turn on Hub"
           />
+          </div>
         )}
 
         {activeTab === "party" && isGm && (

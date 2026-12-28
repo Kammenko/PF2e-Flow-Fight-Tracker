@@ -603,9 +603,10 @@ export async function registerClickToMoveTool(
         });
       }
 
-      const nextRotation = cfg.autoFaceOnMove
-        ? evalRes.facingRotationDeg
-        : tok.rotation;
+      const nextRotation =
+        cfg.directionalVisionEnabled && cfg.autoFaceOnMove
+          ? evalRes.facingRotationDeg
+          : tok.rotation;
 
       // Clear selection & preview immediately for crisp responsiveness
       const movedId = tok.id;

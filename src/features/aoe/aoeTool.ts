@@ -2,6 +2,8 @@ import OBR, { buildShape, type Item } from "@owlbear-rodeo/sdk";
 import { AOE_TOOL_ID, AOE_TOOL_MODE_ID, EXTENSION_ID, ICON_URL } from "../../core/constants";
 import type {
   ActiveAoeConfig,
+  AoeShape,
+  AoeSpatialSummary,
   CastFlashPayload,
   SaveRequestPayload,
   TokenRef,
@@ -24,6 +26,16 @@ export interface AoeLivePreviewState {
   missingCasterToken?: boolean;
 }
 
+export interface AoeAreaCapturedEvent {
+  shape: AoeShape;
+  sizeFt: number;
+  caughtTargets: TokenRef[];
+  squares: Array<{ x: number; y: number }>;
+  spatialSummary: AoeSpatialSummary;
+  damageType?: string;
+  spellName: string;
+}
+
 interface AoeToolRuntime {
   config: ActiveAoeConfig | null;
   playerId: string;
@@ -42,6 +54,7 @@ interface AoeToolRuntime {
   onPreviewUpdate?: (preview: AoeLivePreviewState) => void;
   onToolActiveChange?: (active: boolean) => void;
   onCastCommitted?: (payload: SaveRequestPayload, actionCost: 1 | 2 | 3) => void;
+  onAreaCaptured?: (captured: AoeAreaCapturedEvent) => void;
 }
 
 const runtime: AoeToolRuntime = {
@@ -473,22 +486,37 @@ export async function activateObrAoeTool(config: ActiveAoeConfig): Promise<void>
   triggerDynamicPreviewRefresh();
 }
 
+export async function deactivateObrAoeTool(): Promise<void> {
+  runtime.isToolActive = false;
+  runtime.onToolActiveChange?.(false);
+  await clearLocalPreview();
+  if (!OBR.isAvailable || !OBR.isReady) return;
+  try {
+    await OBR.tool.activateTool("rodeo.owlbear.tool/move");
+  } catch {
+    // Fallback if default move tool ID differs
+  }
+}
+
 export async function registerAoeTool(options: {
   playerId: string;
   onPreviewUpdate: (preview: AoeLivePreviewState) => void;
   onToolActiveChange?: (active: boolean) => void;
   onCastCommitted: (payload: SaveRequestPayload, actionCost: 1 | 2 | 3) => void;
+  onAreaCaptured?: (captured: AoeAreaCapturedEvent) => void;
 }): Promise<() => void> {
   runtime.playerId = options.playerId;
   runtime.onPreviewUpdate = options.onPreviewUpdate;
   runtime.onToolActiveChange = options.onToolActiveChange;
   runtime.onCastCommitted = options.onCastCommitted;
+  runtime.onAreaCaptured = options.onAreaCaptured;
 
   if (!OBR.isAvailable || !OBR.isReady) {
     return () => {
       runtime.onPreviewUpdate = undefined;
       runtime.onToolActiveChange = undefined;
       runtime.onCastCommitted = undefined;
+      runtime.onAreaCaptured = undefined;
     };
   }
 
@@ -576,6 +604,24 @@ export async function registerAoeTool(options: {
         affectedSquaresCount: result.cells.length,
         caughtTargets,
       });
+
+      if (cfg.captureOnly) {
+        await deactivateObrAoeTool();
+        runtime.onAreaCaptured?.({
+          shape: cfg.shape,
+          sizeFt: cfg.sizeFt,
+          caughtTargets,
+          squares: result.cells,
+          spatialSummary,
+          damageType: cfg.damageType,
+          spellName: cfg.spellName,
+        });
+        await OBR.notification.show(
+          `Area placed: caught ${caughtTargets.length} token${caughtTargets.length === 1 ? "" : "s"}. Review & send!`,
+          "INFO"
+        );
+        return;
+      }
 
       const payload: SaveRequestPayload = {
         id: crypto.randomUUID(),

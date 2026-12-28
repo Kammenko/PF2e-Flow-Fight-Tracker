@@ -13,6 +13,7 @@ export const ALLOWED_CONNECTOR_COMMANDS = [
   "SUBMIT_INITIATIVE",
   "SET_TEMP_HP",
   "END_TURN",
+  "REPORT_ACTION",
 ] as const;
 
 export type AllowedConnectorCommandType =
@@ -170,6 +171,22 @@ export interface ConnectorStatblock {
   abilities: ConnectorStatblockAbility[];
 }
 
+export interface ConnectorDamageEntry {
+  amount: number;
+  type: string;
+}
+
+export interface ConnectorActionSaveSpec {
+  type: "reflex" | "fortitude" | "will";
+  dc: number;
+  basic: boolean;
+}
+
+export interface ConnectorActionAttackSpec {
+  die: number;
+  total: number;
+}
+
 export type ConnectorCommand =
   | { type: "PING" }
   | {
@@ -227,6 +244,16 @@ export type ConnectorCommand =
       fightId: string;
       expectedCurrentId: string;
       expectedRound: number;
+    }
+  | {
+      type: "REPORT_ACTION";
+      fightId: string;
+      actorId: string;
+      name: string;
+      damage: ConnectorDamageEntry[];
+      targets: string[];
+      save?: ConnectorActionSaveSpec;
+      attack?: ConnectorActionAttackSpec;
     };
 
 export interface ConnectorCommandEnvelope {

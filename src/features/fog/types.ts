@@ -52,7 +52,12 @@ export interface TokenVisionOverride {
 
 export interface FogGlobalConfig {
   mode: FogVisionMode;
-  /** Default cone angle in degrees (e.g. 90, 120, 180, 360). */
+  /**
+   * Opt-in house rule: restrict sight to a directional facing cone instead of PF2e RAW 360° vision.
+   * Default `false` (PF2e RAW 360° line-of-sight).
+   */
+  directionalVisionEnabled?: boolean;
+  /** Default cone angle in degrees when `directionalVisionEnabled` is true (e.g. 90, 110, 120, 180). */
   defaultConeAngleDeg: number;
   /** Soft peripheral falloff in degrees (reserved for smooth visuals). */
   softEdgeDeg: number;
@@ -191,6 +196,7 @@ export const WEAK_SENSE_META: Record<
 
 export const DEFAULT_FOG_CONFIG: FogGlobalConfig = {
   mode: "off",
+  directionalVisionEnabled: false,
   defaultConeAngleDeg: 110,
   softEdgeDeg: 18,
   defaultRangeFt: 60,
@@ -201,9 +207,24 @@ export const DEFAULT_FOG_CONFIG: FogGlobalConfig = {
   hideOutOfSightTokens: true,
   lockTokenMovement: false,
   blockMovementThroughWalls: true,
-  autoFaceOnMove: true,
+  autoFaceOnMove: false,
   exploredResetNonce: 0,
   tokenOverrides: {},
   partyTokenIds: [],
   updatedAt: 0,
 };
+
+/**
+ * PF2e RAW uses 360° vision. Directional facing cones apply only when the GM
+ * explicitly enables `directionalVisionEnabled`.
+ */
+export function getEffectiveConeAngleDeg(
+  config: Pick<FogGlobalConfig, "directionalVisionEnabled" | "defaultConeAngleDeg">,
+  tokenOverride?: Pick<TokenVisionOverride, "coneAngleDeg">
+): number {
+  if (!config.directionalVisionEnabled) {
+    return 360;
+  }
+  const raw = tokenOverride?.coneAngleDeg ?? config.defaultConeAngleDeg ?? 110;
+  return Math.max(30, Math.min(360, raw));
+}

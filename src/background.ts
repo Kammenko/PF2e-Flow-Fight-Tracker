@@ -45,6 +45,7 @@ import {
 import {
   DEFAULT_FOG_CONFIG,
   DEFAULT_WEAK_SENSES,
+  getEffectiveConeAngleDeg,
   type FogGlobalConfig,
   type FogHiddenTokenInfo,
   type FogViewer,
@@ -370,7 +371,7 @@ function startBackgroundRuntime() {
           const sheet = sheetByToken.get(item.id);
           const rangeFt =
             ov?.rangeFt ?? inferPf2eVisionRangeFt(sheet, config.defaultRangeFt);
-          const coneAngleDeg = ov?.coneAngleDeg ?? config.defaultConeAngleDeg;
+          const coneAngleDeg = getEffectiveConeAngleDeg(config, ov);
           const facingOffsetDeg =
             ov?.facingOffsetDeg ?? config.defaultFacingOffsetDeg;
           const weakSenses =

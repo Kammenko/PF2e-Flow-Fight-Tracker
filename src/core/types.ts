@@ -352,6 +352,11 @@ export interface ActiveAoeConfig {
   rolledDamage?: number;
   includeCaster: boolean;
   actionCost?: 1 | 2 | 3;
+  /**
+   * When true, clicking on the map captures the caught tokens and grid squares
+   * back into the freehand Actions panel instead of auto-broadcasting a GM save request.
+   */
+  captureOnly?: boolean;
 }
 
 export interface PartyMemberRef {

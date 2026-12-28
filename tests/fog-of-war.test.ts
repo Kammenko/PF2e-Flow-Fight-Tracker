@@ -19,6 +19,7 @@ import {
 import {
   DEFAULT_FOG_CONFIG,
   DEFAULT_WEAK_SENSES,
+  getEffectiveConeAngleDeg,
   type FogHiddenTokenInfo,
   type FogViewer,
   type FogWallSegment,
@@ -84,6 +85,29 @@ describe("Directional Vision Cone & 2D Wall Raycasting", () => {
     assert.equal(
       isPointInVisionCone({ viewer, target: { x: 0, y: -200 }, walls: [] }),
       true
+    );
+  });
+
+  it("defaults to PF2e RAW 360° vision unless directionalVisionEnabled is opted in", () => {
+    assert.equal(DEFAULT_FOG_CONFIG.directionalVisionEnabled, false);
+    assert.equal(getEffectiveConeAngleDeg(DEFAULT_FOG_CONFIG), 360);
+    assert.equal(
+      getEffectiveConeAngleDeg(DEFAULT_FOG_CONFIG, { coneAngleDeg: 90 }),
+      360
+    );
+    assert.equal(
+      getEffectiveConeAngleDeg(
+        { directionalVisionEnabled: true, defaultConeAngleDeg: 110 },
+        undefined
+      ),
+      110
+    );
+    assert.equal(
+      getEffectiveConeAngleDeg(
+        { directionalVisionEnabled: true, defaultConeAngleDeg: 110 },
+        { coneAngleDeg: 90 }
+      ),
+      90
     );
   });
 

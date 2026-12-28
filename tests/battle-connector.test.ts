@@ -37,8 +37,8 @@ function makeMockResponse(status: number, body?: unknown): Response {
   });
 }
 
-describe("pf2e-battle-connector/v1 strict 10-command allowlist", () => {
-  it("exposes exactly the 10 Hub commands and rejects removed/unknown commands before network call", async () => {
+describe("pf2e-battle-connector/v1 strict command allowlist", () => {
+  it("exposes the 11 Hub commands (10 live + REPORT_ACTION) and rejects removed/unknown commands before network call", async () => {
     assert.deepEqual([...ALLOWED_CONNECTOR_COMMANDS], [
       "PING",
       "BEGIN_COMBAT",
@@ -50,10 +50,12 @@ describe("pf2e-battle-connector/v1 strict 10-command allowlist", () => {
       "SUBMIT_INITIATIVE",
       "SET_TEMP_HP",
       "END_TURN",
+      "REPORT_ACTION",
     ]);
     assert.equal(isAllowedConnectorCommandType("APPLY_HP_DELTA"), true);
     assert.equal(isAllowedConnectorCommandType("SET_TEMP_HP"), true);
     assert.equal(isAllowedConnectorCommandType("END_BATTLE"), true);
+    assert.equal(isAllowedConnectorCommandType("REPORT_ACTION"), true);
     assert.equal(isAllowedConnectorCommandType("ROLL_INITIATIVE"), false);
     assert.equal(isAllowedConnectorCommandType("TOGGLE_VISIBILITY"), false);
     assert.equal(isAllowedConnectorCommandType("LOG_COMBAT_EVENT"), false);
