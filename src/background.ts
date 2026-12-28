@@ -51,6 +51,7 @@ import {
   type FogViewer,
 } from "./features/fog/types";
 import {
+  getVisibleGroundElevationAtCell,
   inferPf2eVisionRangeFt,
   inferPf2eWeakSenses,
   resolvePlayerViewerTokenIds,
@@ -294,6 +295,8 @@ function startBackgroundRuntime() {
       const list = await collectGmHiddenTokensForBroadcast({
         partyTokenIds: getPartyTokenIdsSet(),
         stealthedTokenIds: cachedStealthedIds,
+        tokenAltitudes,
+        terrainZones,
       });
       hiddenTokens = list;
       await broadcastFogHiddenTokens({ tokens: list, updatedAt: Date.now() });
@@ -378,12 +381,23 @@ function startBackgroundRuntime() {
             ov?.weakSenses ??
             inferPf2eWeakSenses(sheet, config.defaultWeakSenses);
 
+          const explicitElev = tokenAltitudes[item.id]?.elevationFt;
+          const viewerElevationFt =
+            typeof explicitElev === "number" && Number.isFinite(explicitElev)
+              ? explicitElev
+              : getVisibleGroundElevationAtCell(
+                  Math.floor(item.position.x / dpi),
+                  Math.floor(item.position.y / dpi),
+                  terrainZones
+                );
+
           viewers.push({
             tokenId: item.id,
             position: { x: item.position.x, y: item.position.y },
             facingDeg: item.rotation + facingOffsetDeg,
             coneAngleDeg,
             rangePx: Math.max(dpi, (rangeFt / 5) * dpi),
+            elevationFt: viewerElevationFt,
             weakSenses,
           });
         }
@@ -394,6 +408,7 @@ function startBackgroundRuntime() {
           viewers,
           walls: wallData.segments,
           hiddenTokens,
+          terrainZones,
           exploredScopeKey,
         });
       } catch (err) {
@@ -505,6 +520,7 @@ function startBackgroundRuntime() {
       battlePhase = payload.battlePhase ?? "free_roam";
       saveTerrainZones(roomId, terrainZones);
       saveTokenAltitudes(roomId, tokenAltitudes);
+      scheduleRecompute();
     });
 
     // Same-browser instant sync with the Popover iframe (when GM/Player tweaks FogDrawer)
@@ -551,6 +567,7 @@ function startBackgroundRuntime() {
               });
             }
           }
+          scheduleRecompute();
         } else if (data?.type === "MOVEMENT_MODE_UPDATED" && data.movementMode) {
           activeMoveMode = data.movementMode;
         }

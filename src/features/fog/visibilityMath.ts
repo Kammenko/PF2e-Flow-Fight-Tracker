@@ -1,4 +1,5 @@
 import type { CharacterSheet } from "../../core/types";
+import type { TerrainZone } from "../movement/types";
 import {
   WEAK_SENSE_META,
   type DetectedWeakSensePing,
@@ -9,6 +10,8 @@ import {
   type FogWallSegment,
   type WeakSenseEntry,
 } from "./types.ts";
+
+export const DEFAULT_EYE_HEIGHT_FT = 5;
 
 /** Normalizes any degree value into [0, 360). */
 export function normalizeAngleDeg(deg: number): number {
@@ -75,49 +78,254 @@ export function segmentsIntersect(
 }
 
 /**
- * Checks unobstructed 2D line-of-sight between `origin` and `target` across all
- * blocking wall segments.
+ * Returns the intersection parameter `t` in `[0, 1]` along segment AB where it
+ * crosses segment CD, or `null` if the segments do not intersect.
+ */
+export function segmentIntersectionParam(
+  a: FogPoint,
+  b: FogPoint,
+  c: FogPoint,
+  d: FogPoint
+): number | null {
+  if (!segmentsIntersect(a, b, c, d)) return null;
+  const rX = b.x - a.x;
+  const rY = b.y - a.y;
+  const sX = d.x - c.x;
+  const sY = d.y - c.y;
+  const denom = rX * sY - rY * sX;
+  if (Math.abs(denom) <= 1e-9) {
+    // Collinear overlap — pick closest endpoint parameter in [0, 1]
+    const lenSq = rX * rX + rY * rY;
+    if (lenSq <= 1e-9) return 0;
+    const tC = ((c.x - a.x) * rX + (c.y - a.y) * rY) / lenSq;
+    const tD = ((d.x - a.x) * rX + (d.y - a.y) * rY) / lenSq;
+    return Math.max(0, Math.min(1, Math.min(tC, tD)));
+  }
+  const t = ((c.x - a.x) * sY - (c.y - a.y) * sX) / denom;
+  return Math.max(0, Math.min(1, t));
+}
+
+/**
+ * Returns the visible ground elevation (in feet) of grid cell `(gx, gy)` for
+ * 3D line-of-sight. Hidden pit traps report 0 ft until revealed so they don't
+ * spoil secret traps to players.
+ */
+export function getVisibleGroundElevationAtCell(
+  gx: number,
+  gy: number,
+  terrainZones?: TerrainZone[]
+): number {
+  if (!terrainZones || terrainZones.length === 0) return 0;
+  let maxPlatform = 0;
+  let minPit = 0;
+  for (const z of terrainZones) {
+    if (gx < z.minGx || gx > z.maxGx || gy < z.minGy || gy > z.maxGy) continue;
+    if (z.kind === "platform" && z.elevationFt > maxPlatform) {
+      maxPlatform = z.elevationFt;
+    } else if (z.kind === "pit" && !z.hidden && z.elevationFt < minPit) {
+      minPit = z.elevationFt;
+    }
+  }
+  return maxPlatform > 0 ? maxPlatform : minPit;
+}
+
+/**
+ * Traverses all grid cells crossed by segment `origin -> target` using exact 2D
+ * grid DDA, returning each cell's `(gx, gy)` along with entry & exit `t` in `[0, 1]`.
+ */
+function traceGridRayWithParams(
+  origin: FogPoint,
+  target: FogPoint,
+  dpi: number
+): Array<{ gx: number; gy: number; tEntry: number; tExit: number }> {
+  const startGx = Math.floor(origin.x / dpi);
+  const startGy = Math.floor(origin.y / dpi);
+  const endGx = Math.floor(target.x / dpi);
+  const endGy = Math.floor(target.y / dpi);
+
+  if (startGx === endGx && startGy === endGy) {
+    return [{ gx: startGx, gy: startGy, tEntry: 0, tExit: 1 }];
+  }
+
+  const dx = target.x - origin.x;
+  const dy = target.y - origin.y;
+  const stepX = dx > 0 ? 1 : dx < 0 ? -1 : 0;
+  const stepY = dy > 0 ? 1 : dy < 0 ? -1 : 0;
+
+  const tDeltaX = stepX !== 0 ? Math.abs(dpi / dx) : Number.POSITIVE_INFINITY;
+  const tDeltaY = stepY !== 0 ? Math.abs(dpi / dy) : Number.POSITIVE_INFINITY;
+
+  const nextBoundaryX =
+    stepX > 0 ? (startGx + 1) * dpi : startGx * dpi;
+  const nextBoundaryY =
+    stepY > 0 ? (startGy + 1) * dpi : startGy * dpi;
+
+  let tMaxX =
+    stepX !== 0 ? (nextBoundaryX - origin.x) / dx : Number.POSITIVE_INFINITY;
+  let tMaxY =
+    stepY !== 0 ? (nextBoundaryY - origin.y) / dy : Number.POSITIVE_INFINITY;
+
+  const cells: Array<{ gx: number; gy: number; tEntry: number; tExit: number }> = [];
+  let gx = startGx;
+  let gy = startGy;
+  let tCur = 0;
+  const maxSteps = Math.abs(endGx - startGx) + Math.abs(endGy - startGy) + 4;
+
+  for (let i = 0; i < maxSteps; i++) {
+    const tNext = Math.min(1, tMaxX, tMaxY);
+    cells.push({ gx, gy, tEntry: tCur, tExit: Math.max(tCur, tNext) });
+    if ((gx === endGx && gy === endGy) || tNext >= 1 - 1e-7) {
+      break;
+    }
+    tCur = tNext;
+    if (tMaxX < tMaxY - 1e-9) {
+      gx += stepX;
+      tMaxX += tDeltaX;
+    } else if (tMaxY < tMaxX - 1e-9) {
+      gy += stepY;
+      tMaxY += tDeltaY;
+    } else {
+      // Exact corner crossing — advance both cleanly
+      gx += stepX;
+      gy += stepY;
+      tMaxX += tDeltaX;
+      tMaxY += tDeltaY;
+    }
+  }
+
+  return cells;
+}
+
+export interface LineOfSight3DOptions {
+  originEyeFt?: number;
+  targetVisFt?: number;
+  terrainZones?: TerrainZone[];
+  dpi?: number;
+  elevationAware?: boolean;
+}
+
+/**
+ * Checks unobstructed 2D or 3D line-of-sight between `origin` and `target`
+ * across all blocking wall segments (supporting optional wall heights in ft)
+ * and elevated terrain zones (platforms & revealed pits).
  */
 export function hasLineOfSight(
   origin: FogPoint,
   target: FogPoint,
-  walls: FogWallSegment[]
+  walls: FogWallSegment[],
+  opts?: LineOfSight3DOptions
 ): boolean {
+  const elevationAware = opts?.elevationAware !== false;
+  const originEyeFt = opts?.originEyeFt ?? DEFAULT_EYE_HEIGHT_FT;
+  const targetVisFt = opts?.targetVisFt ?? DEFAULT_EYE_HEIGHT_FT;
+
   for (const wall of walls) {
     if (!wall.blocking) continue;
-    if (segmentsIntersect(origin, target, wall.a, wall.b)) {
+    const t = segmentIntersectionParam(origin, target, wall.a, wall.b);
+    if (t === null) continue;
+
+    if (
+      !elevationAware ||
+      wall.heightFt === undefined ||
+      wall.heightFt === null ||
+      !Number.isFinite(wall.heightFt)
+    ) {
+      return false;
+    }
+
+    const wallTopFt = (wall.baseElevationFt ?? 0) + wall.heightFt;
+    const rayZ = originEyeFt + t * (targetVisFt - originEyeFt);
+    if (rayZ <= wallTopFt + 0.05) {
       return false;
     }
   }
+
+  if (
+    elevationAware &&
+    opts?.terrainZones &&
+    opts.terrainZones.length > 0 &&
+    opts.dpi &&
+    opts.dpi > 0
+  ) {
+    const hasElevationTerrain = opts.terrainZones.some(
+      (z) =>
+        (z.kind === "platform" && z.elevationFt > 0) ||
+        (z.kind === "pit" && !z.hidden && z.elevationFt < 0)
+    );
+    if (hasElevationTerrain) {
+      const rayCells = traceGridRayWithParams(origin, target, opts.dpi);
+      const lastIdx = rayCells.length - 1;
+      for (let i = 1; i <= lastIdx; i++) {
+        const cell = rayCells[i];
+        const groundFt = getVisibleGroundElevationAtCell(
+          cell.gx,
+          cell.gy,
+          opts.terrainZones
+        );
+        const rayZEntry = originEyeFt + cell.tEntry * (targetVisFt - originEyeFt);
+        if (groundFt > rayZEntry + 0.05) {
+          return false;
+        }
+        if (i < lastIdx) {
+          const rayZExit = originEyeFt + cell.tExit * (targetVisFt - originEyeFt);
+          if (groundFt > rayZExit + 0.05) {
+            return false;
+          }
+        }
+      }
+    }
+  }
+
   return true;
 }
 
 /**
- * Tests whether `target` is inside a viewer's range, directional facing cone,
- * and unblocked by walls.
+ * Tests whether `target` is inside a viewer's 3D range, directional facing cone,
+ * and unblocked by walls (including wall heights) and terrain elevation (platforms/pits).
  */
 export function isPointInVisionCone(params: {
   viewer: FogViewer;
   target: FogPoint;
   walls: FogWallSegment[];
   personalSpacePx?: number;
+  targetElevationFt?: number;
+  targetHeightFt?: number;
+  terrainZones?: TerrainZone[];
+  dpi?: number;
+  elevationAware?: boolean;
 }): boolean {
-  const { viewer, target, walls, personalSpacePx = 8 } = params;
+  const {
+    viewer,
+    target,
+    walls,
+    personalSpacePx = 8,
+    targetElevationFt = 0,
+    targetHeightFt = DEFAULT_EYE_HEIGHT_FT,
+    terrainZones,
+    dpi,
+    elevationAware = true,
+  } = params;
+  const viewerElevFt = viewer.elevationFt ?? 0;
   const dx = target.x - viewer.position.x;
   const dy = target.y - viewer.position.y;
-  const distSq = dx * dx + dy * dy;
+  const dzPx =
+    elevationAware && dpi && dpi > 0
+      ? (targetElevationFt - viewerElevFt) * (dpi / 5)
+      : 0;
+  const horizDistSq = dx * dx + dy * dy;
+  const dist3dSq = horizDistSq + dzPx * dzPx;
 
-  if (distSq <= personalSpacePx * personalSpacePx) {
+  if (dist3dSq <= personalSpacePx * personalSpacePx) {
     return true;
   }
-  if (viewer.rangePx <= 0 || distSq > viewer.rangePx * viewer.rangePx) {
+  if (viewer.rangePx <= 0 || dist3dSq > viewer.rangePx * viewer.rangePx) {
     return false;
   }
 
   const clampedAngle = Math.max(0, Math.min(360, viewer.coneAngleDeg));
   if (clampedAngle <= 0) return false;
 
-  if (clampedAngle < 359.5) {
+  if (clampedAngle < 359.5 && horizDistSq > 1e-4) {
     const angleToTargetDeg = (Math.atan2(dy, dx) * 180) / Math.PI;
     const diff = Math.abs(shortestAngleDiffDeg(viewer.facingDeg, angleToTargetDeg));
     if (diff > clampedAngle / 2) {
@@ -125,7 +333,13 @@ export function isPointInVisionCone(params: {
     }
   }
 
-  return hasLineOfSight(viewer.position, target, walls);
+  return hasLineOfSight(viewer.position, target, walls, {
+    originEyeFt: viewerElevFt + DEFAULT_EYE_HEIGHT_FT,
+    targetVisFt: targetElevationFt + targetHeightFt,
+    terrainZones,
+    dpi,
+    elevationAware,
+  });
 }
 
 export function gridCellKey(gx: number, gy: number): string {
@@ -149,8 +363,10 @@ export function computeVisibleGridCells(params: {
   viewers: FogViewer[];
   walls: FogWallSegment[];
   dpi: number;
+  terrainZones?: TerrainZone[];
+  elevationAware?: boolean;
 }): Set<string> {
-  const { viewers, walls, dpi } = params;
+  const { viewers, walls, dpi, terrainZones, elevationAware = true } = params;
   const visible = new Set<string>();
   if (dpi <= 0 || viewers.length === 0) return visible;
 
@@ -175,12 +391,20 @@ export function computeVisibleGridCells(params: {
           x: gx * dpi + half,
           y: gy * dpi + half,
         };
+        const cellElevationFt = elevationAware
+          ? getVisibleGroundElevationAtCell(gx, gy, terrainZones)
+          : 0;
         if (
           isPointInVisionCone({
             viewer,
             target: center,
             walls,
             personalSpacePx: dpi * 0.45,
+            targetElevationFt: cellElevationFt,
+            targetHeightFt: 0,
+            terrainZones,
+            dpi,
+            elevationAware,
           })
         ) {
           visible.add(key);
@@ -303,8 +527,18 @@ export function filterVisibleHiddenTokens(params: {
   viewers: FogViewer[];
   walls: FogWallSegment[];
   dpi: number;
+  terrainZones?: TerrainZone[];
+  elevationAware?: boolean;
 }): FogHiddenTokenInfo[] {
-  const { mode, hiddenTokens, viewers, walls, dpi } = params;
+  const {
+    mode,
+    hiddenTokens,
+    viewers,
+    walls,
+    dpi,
+    terrainZones,
+    elevationAware = true,
+  } = params;
   if (mode === "off") return [];
   if (mode === "reveal_all") {
     return hiddenTokens.filter((t) => !t.isStealthed);
@@ -314,12 +548,26 @@ export function filterVisibleHiddenTokens(params: {
   const result: FogHiddenTokenInfo[] = [];
   for (const tok of hiddenTokens) {
     if (tok.isStealthed) continue;
+    const tokElevFt =
+      tok.elevationFt ??
+      (elevationAware && dpi > 0
+        ? getVisibleGroundElevationAtCell(
+            Math.floor(tok.position.x / dpi),
+            Math.floor(tok.position.y / dpi),
+            terrainZones
+          )
+        : 0);
     const seen = viewers.some((viewer) =>
       isPointInVisionCone({
         viewer,
         target: tok.position,
         walls,
         personalSpacePx: Math.max(12, dpi * 0.4),
+        targetElevationFt: tokElevFt,
+        targetHeightFt: DEFAULT_EYE_HEIGHT_FT,
+        terrainZones,
+        dpi,
+        elevationAware,
       })
     );
     if (seen) {
@@ -348,8 +596,19 @@ export function detectWeakSensePings(params: {
   viewers: FogViewer[];
   walls: FogWallSegment[];
   dpi: number;
+  terrainZones?: TerrainZone[];
+  elevationAware?: boolean;
 }): DetectedWeakSensePing[] {
-  const { mode, hiddenTokens, visibleTokenIds, viewers, walls, dpi } = params;
+  const {
+    mode,
+    hiddenTokens,
+    visibleTokenIds,
+    viewers,
+    walls,
+    dpi,
+    terrainZones,
+    elevationAware = true,
+  } = params;
   if (mode === "off" || mode === "reveal_all" || dpi <= 0 || viewers.length === 0) {
     return [];
   }
@@ -360,19 +619,39 @@ export function detectWeakSensePings(params: {
     if (tok.isStealthed) continue;
     if (visibleTokenIds.has(tok.tokenId)) continue;
 
+    const tokElevFt =
+      tok.elevationFt ??
+      (elevationAware
+        ? getVisibleGroundElevationAtCell(
+            Math.floor(tok.position.x / dpi),
+            Math.floor(tok.position.y / dpi),
+            terrainZones
+          )
+        : 0);
+
     let bestPing: { ping: DetectedWeakSensePing; distSq: number } | null = null;
 
     for (const viewer of viewers) {
       const senses = viewer.weakSenses ?? [];
       if (senses.length === 0) continue;
 
+      const viewerElevFt = viewer.elevationFt ?? 0;
       const dx = tok.position.x - viewer.position.x;
       const dy = tok.position.y - viewer.position.y;
-      const distSq = dx * dx + dy * dy;
+      const dzPx = elevationAware
+        ? (tokElevFt - viewerElevFt) * (dpi / 5)
+        : 0;
+      const distSq = dx * dx + dy * dy + dzPx * dzPx;
       let losChecked: boolean | null = null;
       const checkLos = () => {
         if (losChecked === null) {
-          losChecked = hasLineOfSight(viewer.position, tok.position, walls);
+          losChecked = hasLineOfSight(viewer.position, tok.position, walls, {
+            originEyeFt: viewerElevFt + DEFAULT_EYE_HEIGHT_FT,
+            targetVisFt: tokElevFt + DEFAULT_EYE_HEIGHT_FT,
+            terrainZones,
+            dpi,
+            elevationAware,
+          });
         }
         return losChecked;
       };
@@ -440,6 +719,8 @@ export function wallPointsToWorldSegments(params: {
   scale?: { x: number; y: number };
   blocking: boolean;
   isDoor?: boolean;
+  heightFt?: number | null;
+  baseElevationFt?: number;
 }): FogWallSegment[] {
   const {
     wallId,
@@ -449,6 +730,8 @@ export function wallPointsToWorldSegments(params: {
     scale = { x: 1, y: 1 },
     blocking,
     isDoor,
+    heightFt,
+    baseElevationFt,
   } = params;
   if (!Array.isArray(points) || points.length < 2) return [];
 
@@ -473,6 +756,8 @@ export function wallPointsToWorldSegments(params: {
       b: transform(points[i + 1]),
       blocking,
       isDoor,
+      ...(heightFt !== undefined ? { heightFt } : {}),
+      ...(baseElevationFt !== undefined ? { baseElevationFt } : {}),
     });
   }
   return segments;

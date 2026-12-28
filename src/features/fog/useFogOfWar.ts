@@ -80,8 +80,8 @@ export interface UseFogOfWarReturn {
   ) => void;
   resetExploredForAll: () => void;
   enforceHiddenEnemiesNow: () => Promise<number>;
-  startDrawWall: () => Promise<void>;
-  startDrawDoor: () => Promise<void>;
+  startDrawWall: (opts?: { heightFt?: number | null }) => Promise<void>;
+  startDrawDoor: (opts?: { heightFt?: number | null }) => Promise<void>;
   stopDrawing: () => void;
   toggleDoor: (doorId: string, blocking: boolean) => Promise<void>;
   clearManagedWalls: () => Promise<number>;
@@ -509,30 +509,38 @@ export function useFogOfWar(params: {
     setDrawingMode("none");
   }, []);
 
-  const startDrawWall = useCallback(async () => {
-    stopDrawing();
-    setDrawingMode("wall");
-    drawCleanupRef.current = await startWallDrawTool({
-      isDoor: false,
-      onCommitted: () => {
-        void recomputeRef.current();
-      },
-      onDeactivated: () => setDrawingMode("none"),
-    });
-  }, [stopDrawing]);
+  const startDrawWall = useCallback(
+    async (opts?: { heightFt?: number | null }) => {
+      stopDrawing();
+      setDrawingMode("wall");
+      drawCleanupRef.current = await startWallDrawTool({
+        isDoor: false,
+        heightFt: opts?.heightFt ?? null,
+        onCommitted: () => {
+          void recomputeRef.current();
+        },
+        onDeactivated: () => setDrawingMode("none"),
+      });
+    },
+    [stopDrawing]
+  );
 
-  const startDrawDoor = useCallback(async () => {
-    stopDrawing();
-    setDrawingMode("door");
-    drawCleanupRef.current = await startWallDrawTool({
-      isDoor: true,
-      doorIndex: doors.length + 1,
-      onCommitted: () => {
-        void recomputeRef.current();
-      },
-      onDeactivated: () => setDrawingMode("none"),
-    });
-  }, [stopDrawing, doors.length]);
+  const startDrawDoor = useCallback(
+    async (opts?: { heightFt?: number | null }) => {
+      stopDrawing();
+      setDrawingMode("door");
+      drawCleanupRef.current = await startWallDrawTool({
+        isDoor: true,
+        doorIndex: doors.length + 1,
+        heightFt: opts?.heightFt ?? null,
+        onCommitted: () => {
+          void recomputeRef.current();
+        },
+        onDeactivated: () => setDrawingMode("none"),
+      });
+    },
+    [stopDrawing, doors.length]
+  );
 
   const toggleDoor = useCallback(async (doorId: string, blocking: boolean) => {
     await toggleDoorBlocking(doorId, blocking);

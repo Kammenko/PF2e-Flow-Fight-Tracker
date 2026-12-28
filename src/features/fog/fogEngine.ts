@@ -12,6 +12,7 @@ import OBR, {
   type Wall,
 } from "@owlbear-rodeo/sdk";
 import { EXTENSION_ID, ICON_URL } from "../../core/constants";
+import type { TerrainZone, TokenAltitudeState } from "../movement/types";
 import {
   WEAK_SENSE_META,
   type FogDoorInfo,
@@ -27,6 +28,7 @@ import {
   computeVisibleGridCells,
   detectWeakSensePings,
   filterVisibleHiddenTokens,
+  getVisibleGroundElevationAtCell,
   mergeGridCellsToHorizontalRuns,
   wallPointsToWorldSegments,
   type HorizontalCellRun,
@@ -38,6 +40,8 @@ const FOG_EXPLORED_SHROUD_ID = `${EXTENSION_ID}/fog-explored-shroud`;
 const FOG_DYNAMIC_OVERLAY_META_KEY = `${EXTENSION_ID}/fog-dynamic-overlay`;
 const FOG_WALL_META_KEY = `${EXTENSION_ID}/fog-wall`;
 const FOG_DOOR_META_KEY = `${EXTENSION_ID}/fog-door`;
+const FOG_WALL_HEIGHT_META_KEY = `${EXTENSION_ID}/fog-wall-height-ft`;
+const FOG_WALL_BASE_ELEV_META_KEY = `${EXTENSION_ID}/fog-wall-base-elev-ft`;
 const FOG_WALL_PREVIEW_META_KEY = `${EXTENSION_ID}/fog-wall-preview`;
 
 export const FOG_WALL_TOOL_ID = `${EXTENSION_ID}/fog-wall-tool`;
@@ -121,11 +125,22 @@ export async function readSceneWallsAndDoors(): Promise<{
 
   for (const w of walls) {
     const isDoor = Boolean(w.metadata?.[FOG_DOOR_META_KEY]);
+    const rawHeight = w.metadata?.[FOG_WALL_HEIGHT_META_KEY];
+    const heightFt =
+      typeof rawHeight === "number" && Number.isFinite(rawHeight) && rawHeight > 0
+        ? rawHeight
+        : null;
+    const rawBaseElev = w.metadata?.[FOG_WALL_BASE_ELEV_META_KEY];
+    const baseElevationFt =
+      typeof rawBaseElev === "number" && Number.isFinite(rawBaseElev)
+        ? rawBaseElev
+        : 0;
     if (isDoor) {
       doors.push({
         id: w.id,
         name: w.name || "Door",
         blocking: w.blocking,
+        heightFt,
       });
     }
     segments.push(
@@ -137,6 +152,8 @@ export async function readSceneWallsAndDoors(): Promise<{
         scale: w.scale,
         blocking: w.blocking,
         isDoor,
+        heightFt,
+        baseElevationFt,
       })
     );
   }
@@ -235,14 +252,19 @@ export async function applyGmEnemyTokenVisibilityForFog(params: {
 export async function collectGmHiddenTokensForBroadcast(params: {
   partyTokenIds: Set<string>;
   stealthedTokenIds: Set<string>;
+  tokenAltitudes?: Record<string, TokenAltitudeState>;
+  terrainZones?: TerrainZone[];
 }): Promise<FogHiddenTokenInfo[]> {
   if (!OBR.isAvailable || !OBR.isReady) return [];
   const ready = await OBR.scene.isReady();
   if (!ready) return [];
 
-  const chars = await OBR.scene.items.getItems(
-    (item) => item.layer === "CHARACTER" && isImage(item) && !item.attachedTo
-  );
+  const [dpi, chars] = await Promise.all([
+    OBR.scene.grid.getDpi().catch(() => 150),
+    OBR.scene.items.getItems(
+      (item) => item.layer === "CHARACTER" && isImage(item) && !item.attachedTo
+    ),
+  ]);
   const out: FogHiddenTokenInfo[] = [];
 
   for (const item of chars) {
@@ -266,6 +288,15 @@ export async function collectGmHiddenTokensForBroadcast(params: {
           Math.abs(item.scale?.y ?? 1)
       )
     );
+    const explicitElev = params.tokenAltitudes?.[item.id]?.elevationFt;
+    const elevationFt =
+      typeof explicitElev === "number" && Number.isFinite(explicitElev)
+        ? explicitElev
+        : getVisibleGroundElevationAtCell(
+            Math.floor(item.position.x / dpi),
+            Math.floor(item.position.y / dpi),
+            params.terrainZones
+          );
 
     out.push({
       tokenId: item.id,
@@ -273,6 +304,7 @@ export async function collectGmHiddenTokensForBroadcast(params: {
       position: { x: item.position.x, y: item.position.y },
       rotation: item.rotation,
       scale: { x: item.scale.x, y: item.scale.y },
+      elevationFt,
       tokenSnapshot: {
         imageUrl: safeUrl,
         imageWidth: item.image?.width ?? 150,
@@ -433,6 +465,7 @@ interface FogRenderJob {
   viewers: FogViewer[];
   walls: FogWallSegment[];
   hiddenTokens: FogHiddenTokenInfo[];
+  terrainZones?: TerrainZone[];
   exploredScopeKey: string;
 }
 
@@ -475,7 +508,16 @@ async function drainFogRenderQueue(): Promise<void> {
       const ready = await OBR.scene.isReady();
       if (!ready) continue;
 
-      const { isGm, config, viewers, walls, hiddenTokens, exploredScopeKey } = job;
+      const {
+        isGm,
+        config,
+        viewers,
+        walls,
+        hiddenTokens,
+        terrainZones,
+        exploredScopeKey,
+      } = job;
+      const elevationAware = config.elevationAwareVision !== false;
 
       // Double-check live OBR role directly from SDK so a GM client can NEVER render local fog
       const liveRole = await OBR.player.getRole().catch(() => (isGm ? "GM" : "PLAYER"));
@@ -494,7 +536,13 @@ async function drainFogRenderQueue(): Promise<void> {
       const mapBounds = await resolveSceneMapGridBounds(dpi, viewers);
 
       // 1. Compute active visible grid cells & update persistent explored memory
-      const visibleCells = computeVisibleGridCells({ viewers, walls, dpi });
+      const visibleCells = computeVisibleGridCells({
+        viewers,
+        walls,
+        dpi,
+        terrainZones,
+        elevationAware,
+      });
       const exploredCells = config.rememberExplored
         ? loadExploredCells(exploredScopeKey)
         : new Set<string>();
@@ -516,7 +564,7 @@ async function drainFogRenderQueue(): Promise<void> {
         ? computeExploredOnlyCells(exploredCells, visibleCells)
         : new Set<string>();
 
-      // 2. Compute live hidden tokens currently inside active directional sight
+      // 2. Compute live hidden tokens currently inside active sight
       const visibleEnemyTokens = config.hideOutOfSightTokens
         ? filterVisibleHiddenTokens({
             mode: config.mode,
@@ -524,6 +572,8 @@ async function drainFogRenderQueue(): Promise<void> {
             viewers,
             walls,
             dpi,
+            terrainZones,
+            elevationAware,
           })
         : [];
       const visibleEnemyIds = new Set(visibleEnemyTokens.map((t) => t.tokenId));
@@ -537,12 +587,27 @@ async function drainFogRenderQueue(): Promise<void> {
             viewers,
             walls,
             dpi,
+            terrainZones,
+            elevationAware,
           })
         : [];
+
+      const terrainSig = elevationAware
+        ? (terrainZones ?? [])
+            .filter(
+              (z) =>
+                (z.kind === "platform" && z.elevationFt > 0) ||
+                (z.kind === "pit" && !z.hidden && z.elevationFt < 0)
+            )
+            .map((z) => `${z.id}:${z.elevationFt}:${z.minGx},${z.maxGx},${z.minGy},${z.maxGy}`)
+            .join("|")
+        : "2D";
 
       const sig = [
         config.mode,
         config.rememberExplored ? 1 : 0,
+        elevationAware ? 1 : 0,
+        terrainSig,
         config.exploredShroudOpacity.toFixed(2),
         `${mapBounds.minGx},${mapBounds.maxGx},${mapBounds.minGy},${mapBounds.maxGy}`,
         viewers
@@ -550,9 +615,9 @@ async function drainFogRenderQueue(): Promise<void> {
             (v) =>
               `${v.tokenId}:${Math.round(v.position.x)},${Math.round(
                 v.position.y
-              )}:${Math.round(v.facingDeg)}:${Math.round(v.coneAngleDeg)}:${Math.round(
-                v.rangePx
-              )}`
+              )}:${Math.round(v.elevationFt ?? 0)}:${Math.round(
+                v.facingDeg
+              )}:${Math.round(v.coneAngleDeg)}:${Math.round(v.rangePx)}`
           )
           .join("|"),
         `V:${visibleCells.size}`,
@@ -818,12 +883,25 @@ async function clearWallPreview(): Promise<void> {
 export async function startWallDrawTool(params: {
   isDoor: boolean;
   doorIndex?: number;
+  heightFt?: number | null;
+  baseElevationFt?: number;
   onCommitted: (wallId: string) => void;
   onDeactivated?: () => void;
 }): Promise<() => void> {
   if (!OBR.isAvailable || !OBR.isReady) return () => {};
 
   const modeId = params.isDoor ? FOG_DOOR_MODE_ID : FOG_WALL_MODE_ID;
+  const wallHeightFt =
+    typeof params.heightFt === "number" &&
+    Number.isFinite(params.heightFt) &&
+    params.heightFt > 0
+      ? Math.round(params.heightFt)
+      : null;
+  const wallBaseElevFt =
+    typeof params.baseElevationFt === "number" &&
+    Number.isFinite(params.baseElevationFt)
+      ? Math.round(params.baseElevationFt)
+      : 0;
   let points: FogPoint[] = [];
 
   const commitWall = async () => {
@@ -832,19 +910,24 @@ export async function startWallDrawTool(params: {
       points = [];
       return;
     }
+    const heightSuffix = wallHeightFt ? ` (${wallHeightFt} ft)` : "";
     const label = params.isDoor
-      ? `Door #${params.doorIndex ?? 1}`
-      : "Vision Wall";
+      ? `Door #${params.doorIndex ?? 1}${heightSuffix}`
+      : `Vision Wall${heightSuffix}`;
+    const wallMeta: Record<string, unknown> = {
+      [FOG_WALL_META_KEY]: true,
+      ...(params.isDoor ? { [FOG_DOOR_META_KEY]: true } : {}),
+      ...(wallHeightFt ? { [FOG_WALL_HEIGHT_META_KEY]: wallHeightFt } : {}),
+      ...(wallBaseElevFt !== 0
+        ? { [FOG_WALL_BASE_ELEV_META_KEY]: wallBaseElevFt }
+        : {}),
+    };
     const wall = buildWall()
       .name(label)
       .points(points.map((p) => ({ x: p.x, y: p.y })))
       .blocking(true)
       .doubleSided(true)
-      .metadata(
-        params.isDoor
-          ? { [FOG_WALL_META_KEY]: true, [FOG_DOOR_META_KEY]: true }
-          : { [FOG_WALL_META_KEY]: true }
-      )
+      .metadata(wallMeta)
       .build();
     await OBR.scene.items.addItems([wall]);
     points = [];

@@ -24,6 +24,7 @@ import {
   type FogViewer,
   type FogWallSegment,
 } from "../src/features/fog/types.ts";
+import type { TerrainZone } from "../src/features/movement/types.ts";
 
 describe("Directional Vision Cone & 2D Wall Raycasting", () => {
   it("handles angle wrap-around across 0/360 degrees accurately", () => {
@@ -552,5 +553,284 @@ describe("Click-to-Move Path Validation & Facing", () => {
       currentRotationDeg: 0,
     });
     assert.equal(blockedMove.blockedByWall, true);
+  });
+});
+
+describe("3D Elevation-Aware Vision (Platforms, Pits, Flying, 3D Range & Wall Heights)", () => {
+  const dpi = 100; // 100 px = 5 ft
+
+  const highCliff: TerrainZone = {
+    id: "plat-10",
+    kind: "platform",
+    name: "10 ft Ledge",
+    minGx: 2,
+    maxGx: 3,
+    minGy: -2,
+    maxGy: 2,
+    elevationFt: 10,
+    createdAt: 1,
+  };
+
+  const deepPit: TerrainZone = {
+    id: "pit-15",
+    kind: "pit",
+    name: "15 ft Pit",
+    minGx: 2,
+    maxGx: 2,
+    minGy: 0,
+    maxGy: 0,
+    elevationFt: -15,
+    hidden: false,
+    createdAt: 1,
+  };
+
+  const hiddenPit: TerrainZone = {
+    ...deepPit,
+    id: "pit-hidden",
+    hidden: true,
+  };
+
+  it("blocks ground viewers from seeing onto/behind a 10 ft platform, while cliff-top and flying viewers see over it", () => {
+    // Ground viewer at (0,0) (elev 0, eyes 5 ft) cannot see onto 10 ft platform at (2,0) or ground behind at (4,0)
+    const groundViewer: FogViewer = {
+      tokenId: "pc-ground",
+      position: { x: 50, y: 50 },
+      facingDeg: 0,
+      coneAngleDeg: 360,
+      rangePx: 800,
+      elevationFt: 0,
+    };
+    const groundCells = computeVisibleGridCells({
+      viewers: [groundViewer],
+      walls: [],
+      dpi,
+      terrainZones: [highCliff],
+      elevationAware: true,
+    });
+    assert.equal(groundCells.has("1,0"), true);
+    assert.equal(groundCells.has("2,0"), false);
+    assert.equal(groundCells.has("4,0"), false);
+    assert.equal(groundCells.has("6,0"), false);
+
+    // Viewer standing ON the cliff edge at (2,0) (elev 10, eyes 15 ft) sees down onto ground at (0,0) & (1,0)!
+    const cliffViewer: FogViewer = {
+      tokenId: "pc-cliff",
+      position: { x: 250, y: 50 },
+      facingDeg: 0,
+      coneAngleDeg: 360,
+      rangePx: 800,
+      elevationFt: 10,
+    };
+    const cliffCells = computeVisibleGridCells({
+      viewers: [cliffViewer],
+      walls: [],
+      dpi,
+      terrainZones: [highCliff],
+      elevationAware: true,
+    });
+    assert.equal(cliffCells.has("1,0"), true);
+    assert.equal(cliffCells.has("0,0"), true);
+
+    // Flying viewer at (0,0) elev +25 ft (eyes 30 ft) sees onto the 10 ft cliff (2,0) AND past it to (6,0),
+    // while (4,0) tucked directly beneath the far cliff overhang remains realistically shadowed!
+    const flyingViewer: FogViewer = {
+      tokenId: "pc-fly",
+      position: { x: 50, y: 50 },
+      facingDeg: 0,
+      coneAngleDeg: 360,
+      rangePx: 1000,
+      elevationFt: 25,
+    };
+    const flyCells = computeVisibleGridCells({
+      viewers: [flyingViewer],
+      walls: [],
+      dpi,
+      terrainZones: [highCliff],
+      elevationAware: true,
+    });
+    assert.equal(flyCells.has("2,0"), true);
+    assert.equal(flyCells.has("4,0"), false);
+    assert.equal(flyCells.has("6,0"), true);
+  });
+
+  it("handles deep pit occlusion (trapped viewer blocked, distant rim hides pit bottom, adjacent peers in, hidden pits stay flat)", () => {
+    // Ground viewer 2 squares away at (0,0) cannot see the bottom of the -15 ft pit at (2,0)
+    const farViewer: FogViewer = {
+      tokenId: "pc-far",
+      position: { x: 50, y: 50 },
+      facingDeg: 0,
+      coneAngleDeg: 360,
+      rangePx: 800,
+      elevationFt: 0,
+    };
+    const farCells = computeVisibleGridCells({
+      viewers: [farViewer],
+      walls: [],
+      dpi,
+      terrainZones: [deepPit],
+      elevationAware: true,
+    });
+    assert.equal(farCells.has("2,0"), false);
+
+    // Standing right at the pit rim (1,0) lets the viewer look down into adjacent pit square (2,0)
+    const rimViewer: FogViewer = {
+      ...farViewer,
+      position: { x: 150, y: 50 },
+    };
+    const rimCells = computeVisibleGridCells({
+      viewers: [rimViewer],
+      walls: [],
+      dpi,
+      terrainZones: [deepPit],
+      elevationAware: true,
+    });
+    assert.equal(rimCells.has("2,0"), true);
+
+    // Trapped viewer at bottom of -15 ft pit (2,0) cannot see across ground floor (0,0) or (1,0)
+    const trappedViewer: FogViewer = {
+      tokenId: "pc-pit",
+      position: { x: 250, y: 50 },
+      facingDeg: 0,
+      coneAngleDeg: 360,
+      rangePx: 800,
+      elevationFt: -15,
+    };
+    const trappedCells = computeVisibleGridCells({
+      viewers: [trappedViewer],
+      walls: [],
+      dpi,
+      terrainZones: [deepPit],
+      elevationAware: true,
+    });
+    assert.equal(trappedCells.has("2,0"), true);
+    assert.equal(trappedCells.has("1,0"), false);
+    assert.equal(trappedCells.has("0,0"), false);
+
+    // Hidden pit trap reports 0 ft so it does NOT spoil the trap to players before reveal
+    const hiddenPitCells = computeVisibleGridCells({
+      viewers: [farViewer],
+      walls: [],
+      dpi,
+      terrainZones: [hiddenPit],
+      elevationAware: true,
+    });
+    assert.equal(hiddenPitCells.has("2,0"), true);
+  });
+
+  it("supports optional wall heights (10 ft parapet blocks ground tokens, flying tokens see over; full walls always block)", () => {
+    const parapet10: FogWallSegment = {
+      wallId: "w-parapet",
+      a: { x: 200, y: -200 },
+      b: { x: 200, y: 200 },
+      blocking: true,
+      heightFt: 10,
+      baseElevationFt: 0,
+    };
+    const fullWall: FogWallSegment = {
+      wallId: "w-full",
+      a: { x: 200, y: -200 },
+      b: { x: 200, y: 200 },
+      blocking: true,
+      heightFt: null,
+    };
+    const groundEnemy: FogHiddenTokenInfo = {
+      tokenId: "gob-1",
+      name: "Goblin",
+      position: { x: 350, y: 50 },
+      rotation: 0,
+      scale: { x: 1, y: 1 },
+      elevationFt: 0,
+      isStealthed: false,
+    };
+
+    const groundViewer: FogViewer = {
+      tokenId: "pc-1",
+      position: { x: 50, y: 50 },
+      facingDeg: 0,
+      coneAngleDeg: 360,
+      rangePx: 800,
+      elevationFt: 0,
+    };
+    const flyingViewer: FogViewer = {
+      ...groundViewer,
+      elevationFt: 20, // eyes at 25 ft -> ray at midpoint over wall is 15 ft > 10 ft parapet!
+    };
+
+    // Ground viewer blocked by 10 ft parapet
+    assert.equal(
+      filterVisibleHiddenTokens({
+        mode: "directional_individual",
+        hiddenTokens: [groundEnemy],
+        viewers: [groundViewer],
+        walls: [parapet10],
+        dpi,
+      }).length,
+      0
+    );
+
+    // Flying viewer sees right over 10 ft parapet
+    assert.equal(
+      filterVisibleHiddenTokens({
+        mode: "directional_individual",
+        hiddenTokens: [groundEnemy],
+        viewers: [flyingViewer],
+        walls: [parapet10],
+        dpi,
+      }).length,
+      1
+    );
+
+    // Full-height wall blocks even the flying viewer
+    assert.equal(
+      filterVisibleHiddenTokens({
+        mode: "directional_individual",
+        hiddenTokens: [groundEnemy],
+        viewers: [flyingViewer],
+        walls: [fullWall],
+        dpi,
+      }).length,
+      0
+    );
+  });
+
+  it("enforces 3D Euclidean vision range so high-flying creatures beyond vertical range are not seen", () => {
+    const viewer: FogViewer = {
+      tokenId: "pc-1",
+      position: { x: 50, y: 50 },
+      facingDeg: 0,
+      coneAngleDeg: 360,
+      rangePx: 600, // 30 ft range
+      elevationFt: 0,
+    };
+    const closeHoveringEnemy: FogHiddenTokenInfo = {
+      tokenId: "harpy-low",
+      name: "Low Harpy",
+      position: { x: 50, y: 50 },
+      rotation: 0,
+      scale: { x: 1, y: 1 },
+      elevationFt: 25, // 25 ft straight above -> within 30 ft!
+      isStealthed: false,
+    };
+    const highHoveringEnemy: FogHiddenTokenInfo = {
+      tokenId: "harpy-high",
+      name: "High Harpy",
+      position: { x: 50, y: 50 },
+      rotation: 0,
+      scale: { x: 1, y: 1 },
+      elevationFt: 45, // 45 ft straight above -> beyond 30 ft 3D range!
+      isStealthed: false,
+    };
+
+    const seen = filterVisibleHiddenTokens({
+      mode: "directional_individual",
+      hiddenTokens: [closeHoveringEnemy, highHoveringEnemy],
+      viewers: [viewer],
+      walls: [],
+      dpi,
+    });
+    assert.deepEqual(
+      seen.map((t) => t.tokenId),
+      ["harpy-low"]
+    );
   });
 });

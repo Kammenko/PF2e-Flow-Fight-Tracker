@@ -109,7 +109,13 @@ export function FogDrawer({
 }: FogDrawerProps) {
   const [notice, setNotice] = useState<string | null>(null);
   const [selectedAddTokenId, setSelectedAddTokenId] = useState<string>("");
+  const [wallHeightDraft, setWallHeightDraft] = useState<string>("full");
   const { config } = fog;
+
+  const parsedWallHeightFt: number | null =
+    wallHeightDraft === "full"
+      ? null
+      : Math.max(5, Number(wallHeightDraft) || 10);
 
   const tokenById = new Map(sceneTokens.map((t) => [t.id, t]));
   const sheetByTokenId = new Map<string, CharacterSheet>();
@@ -970,7 +976,24 @@ export function FogDrawer({
                 />
                 <span>
                   Hide live enemies outside active sight (show live token in
-                  cone; mystery ? ping for weak senses)
+                  sight; mystery ? ping for weak senses)
+                </span>
+              </label>
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={config.elevationAwareVision !== false}
+                  onChange={(e) =>
+                    fog.updateConfig({
+                      elevationAwareVision: e.target.checked,
+                    })
+                  }
+                />
+                <span>
+                  3D elevation-aware vision{" "}
+                  <span className="row-sub">
+                    (platforms, pits, flying altitude, 3D range &amp; wall heights)
+                  </span>
                 </span>
               </label>
 
@@ -1094,6 +1117,24 @@ export function FogDrawer({
                   {fog.wallCount} wall{fog.wallCount === 1 ? "" : "s"}
                 </span>
               </div>
+              <div className="field-row">
+                <label className="field-label" htmlFor="fog-wall-height">
+                  Wall Height (for next drawn wall/door)
+                </label>
+                <select
+                  id="fog-wall-height"
+                  className="select input-xs"
+                  value={wallHeightDraft}
+                  onChange={(e) => setWallHeightDraft(e.target.value)}
+                >
+                  <option value="full">Full height (floor-to-ceiling)</option>
+                  <option value="5">5 ft (low wall / cover)</option>
+                  <option value="10">10 ft (parapet / battlement)</option>
+                  <option value="15">15 ft (tall wall)</option>
+                  <option value="20">20 ft (keep wall)</option>
+                  <option value="30">30 ft (fortress wall)</option>
+                </select>
+              </div>
               <div className="btn-row" style={{ flexWrap: "wrap", gap: 6 }}>
                 <button
                   type="button"
@@ -1104,12 +1145,14 @@ export function FogDrawer({
                   onClick={() =>
                     fog.drawingMode === "wall"
                       ? fog.stopDrawing()
-                      : void fog.startDrawWall()
+                      : void fog.startDrawWall({ heightFt: parsedWallHeightFt })
                   }
                 >
                   <PenTool size={11} />{" "}
                   {fog.drawingMode === "wall"
                     ? "Stop Wall Tool (Esc)"
+                    : parsedWallHeightFt
+                    ? `Draw ${parsedWallHeightFt} ft Wall`
                     : "Draw Vision Wall"}
                 </button>
                 <button
@@ -1121,7 +1164,7 @@ export function FogDrawer({
                   onClick={() =>
                     fog.drawingMode === "door"
                       ? fog.stopDrawing()
-                      : void fog.startDrawDoor()
+                      : void fog.startDrawDoor({ heightFt: parsedWallHeightFt })
                   }
                 >
                   <DoorClosed size={11} />{" "}

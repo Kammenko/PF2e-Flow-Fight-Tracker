@@ -79,6 +79,8 @@ export interface FogGlobalConfig {
   blockMovementThroughWalls: boolean;
   /** When true, Click-to-Move automatically rotates the token to face its movement direction. */
   autoFaceOnMove: boolean;
+  /** When true, vision accounts for 3D elevation (platforms, pits, token altitude, and wall heights). Default true. */
+  elevationAwareVision?: boolean;
   /** Incremented by GM to wipe players' locally persisted explored tile memory. */
   exploredResetNonce: number;
   /** Per-token individual vision & weak-sense settings keyed by tokenId. */
@@ -99,12 +101,17 @@ export interface FogWallSegment {
   b: FogPoint;
   blocking: boolean;
   isDoor?: boolean;
+  /** Optional wall height in feet above `baseElevationFt`. Null/undefined = full floor-to-ceiling wall. */
+  heightFt?: number | null;
+  /** Optional base floor elevation of the wall in feet (default 0). */
+  baseElevationFt?: number;
 }
 
 export interface FogDoorInfo {
   id: string;
   name: string;
   blocking: boolean;
+  heightFt?: number | null;
 }
 
 export interface FogViewer {
@@ -114,6 +121,8 @@ export interface FogViewer {
   facingDeg: number;
   coneAngleDeg: number;
   rangePx: number;
+  /** Standing/flying base elevation in feet (default 0). Eye height is `elevationFt + 5`. */
+  elevationFt?: number;
   /** Weak/imprecise senses active on this viewer (360-degree mystery ping detection). */
   weakSenses?: WeakSenseEntry[];
 }
@@ -138,6 +147,8 @@ export interface FogHiddenTokenInfo {
   rotation: number;
   scale: { x: number; y: number };
   tokenSnapshot?: TokenSnapshot;
+  /** Base elevation of this hidden token in feet (default 0). */
+  elevationFt?: number;
   /** True when the creature is Stealthed / GM-hidden in Battle Tracker (never shown even in LOS). */
   isStealthed: boolean;
 }
@@ -208,6 +219,7 @@ export const DEFAULT_FOG_CONFIG: FogGlobalConfig = {
   lockTokenMovement: false,
   blockMovementThroughWalls: true,
   autoFaceOnMove: false,
+  elevationAwareVision: true,
   exploredResetNonce: 0,
   tokenOverrides: {},
   partyTokenIds: [],
