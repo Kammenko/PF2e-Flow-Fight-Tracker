@@ -351,17 +351,36 @@ export function computeAoeArea(params: {
   shape: AoeShape;
   sizeFt: number;
   cursorWorld: { x: number; y: number };
+  /** Optional explicit Burst center world point (used when click-dragging a Burst outward to size it). */
+  burstCenterWorld?: { x: number; y: number };
   casterToken?: TokenRef;
   /** Legacy fallback point if caller supplies raw caster coordinates */
   casterWorld?: { x: number; y: number };
   dpi: number;
   includeCaster: boolean;
 }): AoeComputationResult {
-  const { shape, sizeFt, cursorWorld, casterToken, casterWorld, dpi, includeCaster } =
-    params;
+  const {
+    shape,
+    sizeFt,
+    cursorWorld,
+    burstCenterWorld,
+    casterToken,
+    casterWorld,
+    dpi,
+    includeCaster,
+  } = params;
+
+  if (shape === "freehand") {
+    const cell = worldToGridCell(cursorWorld.x, cursorWorld.y, dpi);
+    return {
+      cells: [cell],
+      originGrid: cell,
+    };
+  }
 
   if (shape === "burst") {
-    const intersection = worldToGridIntersection(cursorWorld.x, cursorWorld.y, dpi);
+    const center = burstCenterWorld ?? cursorWorld;
+    const intersection = worldToGridIntersection(center.x, center.y, dpi);
     return {
       cells: computeBurstSquares(intersection, sizeFt),
       originGrid: intersection,
@@ -460,13 +479,19 @@ export function buildSpatialSummary(params: {
         : " (excluding caster)"
       : "";
   const originLabel =
-    shape === "burst"
+    shape === "freehand"
+      ? `drawn area near (${originGrid.x}, ${originGrid.y})`
+      : shape === "burst"
       ? `grid intersection (${originGrid.x}, ${originGrid.y})`
       : `caster space (${originGrid.x}, ${originGrid.y})`;
   const targetsPart =
     targetNames.length > 0
       ? `catching ${targetNames.length} target${targetNames.length === 1 ? "" : "s"}: ${targetNames.join(", ")}`
       : "catching 0 targets";
+  const shapeDesc =
+    shape === "freehand"
+      ? "Custom drawn area"
+      : `${sizeFt}-ft ${shape}${dirPart}${casterPart}`;
 
   return {
     shape,
@@ -476,8 +501,128 @@ export function buildSpatialSummary(params: {
     includeCaster: shape === "emanation" ? includeCaster : undefined,
     affectedSquaresCount,
     caughtTargetNames: targetNames,
-    summaryText: `${sizeFt}-ft ${shape}${dirPart}${casterPart} from ${originLabel}, covering ${affectedSquaresCount} squares and ${targetsPart}.`,
+    summaryText: `${shapeDesc} from ${originLabel}, covering ${affectedSquaresCount} squares and ${targetsPart}.`,
   };
+}
+
+/**
+ * Resolves the caster token for Cone / Line / Emanation per PF2e rules
+ * (must originate from the player's owned token):
+ * 1. Explicit `casterTokenId` (linked sheet / Hub placement)
+ * 2. Player-pinned caster token in this scene
+ * 3. Currently selected token (if owned by player or GM)
+ * 4. Token on map created/owned by `playerId` (`createdUserId === playerId`)
+ * 5. Token whose name matches `casterName` (case-insensitive)
+ */
+export function resolveOwnedCasterToken(params: {
+  tokens: TokenRef[];
+  casterTokenId?: string;
+  pinnedCasterTokenId?: string | null;
+  selectedTokenId?: string | null;
+  playerId?: string;
+  casterName?: string;
+  isGm?: boolean;
+}): TokenRef | undefined {
+  const {
+    tokens,
+    casterTokenId,
+    pinnedCasterTokenId,
+    selectedTokenId,
+    playerId,
+    casterName,
+    isGm,
+  } = params;
+
+  if (casterTokenId) {
+    const found = tokens.find((t) => t.id === casterTokenId);
+    if (found) return found;
+  }
+  if (pinnedCasterTokenId) {
+    const found = tokens.find((t) => t.id === pinnedCasterTokenId);
+    if (found) return found;
+  }
+  if (selectedTokenId) {
+    const selected = tokens.find((t) => t.id === selectedTokenId);
+    if (
+      selected &&
+      (isGm || !playerId || !selected.createdUserId || selected.createdUserId === playerId)
+    ) {
+      return selected;
+    }
+  }
+  if (playerId) {
+    const owned = tokens.filter((t) => t.createdUserId === playerId);
+    if (owned.length === 1) return owned[0];
+    if (owned.length > 1 && casterName) {
+      const lower = casterName.trim().toLowerCase();
+      const byName = owned.find((t) => t.name.trim().toLowerCase() === lower);
+      if (byName) return byName;
+      return owned[0];
+    }
+  }
+  if (casterName) {
+    const lower = casterName.trim().toLowerCase();
+    const byName = tokens.find((t) => t.name.trim().toLowerCase() === lower);
+    if (byName) return byName;
+  }
+  if (selectedTokenId) {
+    return tokens.find((t) => t.id === selectedTokenId);
+  }
+  return undefined;
+}
+
+/**
+ * Computes a dynamic 5-ft-snapped PF2e size when a user drags outward on the map
+ * to draw a Burst, Cone, Line, or Emanation.
+ */
+export function computeDraggedAoeSizeFt(params: {
+  originWorld: { x: number; y: number };
+  cursorWorld: { x: number; y: number };
+  dpi: number;
+  minFt?: number;
+  maxFt?: number;
+}): number {
+  const { originWorld, cursorWorld, dpi, minFt = 5, maxFt = 120 } = params;
+  if (dpi <= 0) return minFt;
+  const dx = Math.round(Math.abs(cursorWorld.x - originWorld.x) / dpi);
+  const dy = Math.round(Math.abs(cursorWorld.y - originWorld.y) / dpi);
+  const distFt = pf2eDistanceFt(dx, dy);
+  return Math.max(minFt, Math.min(maxFt, Math.max(5, distFt)));
+}
+
+/**
+ * Supercover grid interpolation between two cells so fast freehand dragging
+ * never skips intermediate grid squares.
+ */
+export function interpolateFreehandCells(
+  from: GridCoord,
+  to: GridCoord
+): GridCoord[] {
+  const out: GridCoord[] = [];
+  let x0 = from.x;
+  let y0 = from.y;
+  const x1 = to.x;
+  const y1 = to.y;
+  const dx = Math.abs(x1 - x0);
+  const dy = Math.abs(y1 - y0);
+  const sx = x0 < x1 ? 1 : -1;
+  const sy = y0 < y1 ? 1 : -1;
+  let err = dx - dy;
+
+  for (let i = 0; i < 200; i++) {
+    out.push({ x: x0, y: y0 });
+    if (x0 === x1 && y0 === y1) break;
+    const e2 = 2 * err;
+    if (e2 > -dy) {
+      err -= dy;
+      x0 += sx;
+    }
+    if (e2 < dx) {
+      err += dx;
+      y0 += sy;
+    }
+  }
+  return out;
 }
 
 

@@ -14,6 +14,7 @@ import {
   KeyRound,
   Square,
   Plug,
+  Crosshair,
 } from "lucide-react";
 import type {
   ActiveBattleState,
@@ -83,6 +84,11 @@ interface BattleTrackerPanelProps {
   ) => void;
   onRemoveCombatantCondition?: (combatantId: string, name: string) => void;
   onPlayerEndTurn?: () => void;
+  onPickTargetCombatant?: (target: {
+    id: string;
+    name: string;
+    linkedTokenId?: string;
+  }) => void;
 }
 
 const HP_STEP_LABELS = ["Down", "Near death", "Bloodied", "Hurt", "Unhurt"] as const;
@@ -171,6 +177,7 @@ export function BattleTrackerPanel({
   onSetCombatantCondition,
   onRemoveCombatantCondition,
   onPlayerEndTurn,
+  onPickTargetCombatant,
 }: BattleTrackerPanelProps) {
   const [subTab, setSubTab] = useState<BattleSubTab>(
     activeBattle && (activeBattle.status === "prep" || activeBattle.status === "active")
@@ -455,30 +462,49 @@ export function BattleTrackerPanel({
                 >
                   <div className="init-badge">{c.initiative ?? "—"}</div>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="row-title">
-                      {isTurn && <span className="turn-arrow">▶ </span>}
-                      <span>{c.name}</span>{" "}
-                      <span className={`pill ${c.side === "pc" ? "pill-pc" : ""}`}>
-                        {c.combatantKind === "hazard"
-                          ? "Hazard"
-                          : c.side === "pc"
-                          ? "PC"
-                          : "NPC"}
-                      </span>
-                      {showStatusPill && (
-                        <span
-                          className={`pill ${
-                            c.statusLabel === "Bloodied" ||
-                            c.statusLabel === "Critical" ||
-                            c.statusLabel === "Near death" ||
-                            c.statusLabel === "Defeated" ||
-                            c.statusLabel === "Down"
-                              ? "pill-danger"
-                              : ""
-                          }`}
-                        >
-                          {c.statusLabel}
+                    <div className="row-title" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 4 }}>
+                      <span>
+                        {isTurn && <span className="turn-arrow">▶ </span>}
+                        <span>{c.name}</span>{" "}
+                        <span className={`pill ${c.side === "pc" ? "pill-pc" : ""}`}>
+                          {c.combatantKind === "hazard"
+                            ? "Hazard"
+                            : c.side === "pc"
+                            ? "PC"
+                            : "NPC"}
                         </span>
+                        {showStatusPill && (
+                          <span
+                            className={`pill ${
+                              c.statusLabel === "Bloodied" ||
+                              c.statusLabel === "Critical" ||
+                              c.statusLabel === "Near death" ||
+                              c.statusLabel === "Defeated" ||
+                              c.statusLabel === "Down"
+                                ? "pill-danger"
+                                : ""
+                            }`}
+                          >
+                            {c.statusLabel}
+                          </span>
+                        )}
+                      </span>
+                      {onPickTargetCombatant && (
+                        <button
+                          type="button"
+                          className="btn btn-ghost btn-xs"
+                          style={{ padding: "2px 6px", flexShrink: 0 }}
+                          title={`Target ${c.name} for Strike / Spell`}
+                          onClick={() =>
+                            onPickTargetCombatant({
+                              id: c.id,
+                              name: c.name,
+                              linkedTokenId: c.linkedTokenId,
+                            })
+                          }
+                        >
+                          <Crosshair size={11} /> Target
+                        </button>
                       )}
                     </div>
 

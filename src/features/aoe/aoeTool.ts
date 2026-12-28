@@ -13,7 +13,12 @@ import { getCharacterTokens } from "../obr/tokens";
 import {
   buildSpatialSummary,
   computeAoeArea,
+  computeDraggedAoeSizeFt,
   findOverlappingTokens,
+  interpolateFreehandCells,
+  resolveOwnedCasterToken,
+  worldToGridCell,
+  type GridCoord,
 } from "./pf2eGrid";
 
 const PREVIEW_META_KEY = `${EXTENSION_ID}/aoe-preview`;
@@ -39,10 +44,18 @@ export interface AoeAreaCapturedEvent {
 interface AoeToolRuntime {
   config: ActiveAoeConfig | null;
   playerId: string;
+  isGm: boolean;
   isToolActive: boolean;
   previewItemIds: string[];
   lastRenderKey: string | null;
   lastCursor: { x: number; y: number } | null;
+  /** Drag-to-draw state (supports drawing Burst/Cone/Line/Emanation/Freehand cleanly in OBR!) */
+  dragOriginWorld: { x: number; y: number } | null;
+  draggedSizeFt: number | null;
+  freehandCells: Map<string, GridCoord>;
+  lastFreehandCell: GridCoord | null;
+  /** Fallback token pinned by clicking your own token when no sheet/owner link existed yet. */
+  pinnedCasterTokenId: string | null;
   rafId: number | null;
   pendingCursor: { x: number; y: number } | null;
   isRendering: boolean;
@@ -60,10 +73,16 @@ interface AoeToolRuntime {
 const runtime: AoeToolRuntime = {
   config: null,
   playerId: "local-player",
+  isGm: false,
   isToolActive: false,
   previewItemIds: [],
   lastRenderKey: null,
   lastCursor: null,
+  dragOriginWorld: null,
+  draggedSizeFt: null,
+  freehandCells: new Map(),
+  lastFreehandCell: null,
+  pinnedCasterTokenId: null,
   rafId: null,
   pendingCursor: null,
   isRendering: false,
@@ -239,15 +258,60 @@ async function refreshSceneCache(): Promise<void> {
 }
 
 function resolveCasterToken(): TokenRef | undefined {
-  const configuredId = runtime.config?.casterTokenId;
-  if (configuredId) {
-    const found = runtime.cachedTokens.find((t) => t.id === configuredId);
-    if (found) return found;
+  return resolveOwnedCasterToken({
+    tokens: runtime.cachedTokens,
+    casterTokenId: runtime.config?.casterTokenId,
+    pinnedCasterTokenId: runtime.pinnedCasterTokenId,
+    selectedTokenId: runtime.selectedTokenId,
+    playerId: runtime.playerId,
+    casterName: runtime.config?.casterName,
+    isGm: runtime.isGm,
+  });
+}
+
+function resetDragState(): void {
+  runtime.dragOriginWorld = null;
+  runtime.draggedSizeFt = null;
+  runtime.freehandCells.clear();
+  runtime.lastFreehandCell = null;
+}
+
+function computeCurrentCellsAndOrigin(cursorWorld: { x: number; y: number }) {
+  const cfg = runtime.config!;
+  const dpi = runtime.cachedDpi;
+  const casterToken = resolveCasterToken();
+
+  if (cfg.shape === "freehand" && runtime.freehandCells.size > 0) {
+    const cells = Array.from(runtime.freehandCells.values());
+    return {
+      cells,
+      originGrid: cells[0],
+      direction: undefined,
+      missingCasterToken: false,
+      effectiveSizeFt: cfg.sizeFt,
+      casterToken,
+    };
   }
-  if (runtime.selectedTokenId) {
-    return runtime.cachedTokens.find((t) => t.id === runtime.selectedTokenId);
-  }
-  return undefined;
+
+  const effectiveSizeFt = runtime.draggedSizeFt ?? cfg.sizeFt;
+  const result = computeAoeArea({
+    shape: cfg.shape,
+    sizeFt: effectiveSizeFt,
+    cursorWorld,
+    burstCenterWorld:
+      cfg.shape === "burst" && runtime.dragOriginWorld
+        ? runtime.dragOriginWorld
+        : undefined,
+    casterToken,
+    dpi,
+    includeCaster: cfg.includeCaster,
+  });
+
+  return {
+    ...result,
+    effectiveSizeFt,
+    casterToken,
+  };
 }
 
 async function renderSinglePreview(
@@ -259,15 +323,8 @@ async function renderSinglePreview(
   if (runtime.renderVersion !== version) return;
 
   const dpi = runtime.cachedDpi;
-  const casterToken = resolveCasterToken();
-  const result = computeAoeArea({
-    shape: cfg.shape,
-    sizeFt: cfg.sizeFt,
-    cursorWorld,
-    casterToken,
-    dpi,
-    includeCaster: cfg.includeCaster,
-  });
+  const result = computeCurrentCellsAndOrigin(cursorWorld);
+  const casterToken = result.casterToken;
 
   if (result.missingCasterToken) {
     runtime.onPreviewUpdate?.({
@@ -290,9 +347,11 @@ async function renderSinglePreview(
 
   const caughtTargets = findOverlappingTokens(result.cells, runtime.cachedTokens, dpi);
   const caughtKey = caughtTargets.map((t) => t.id).join(",");
+  const freehandKey =
+    cfg.shape === "freehand" ? String(runtime.freehandCells.size) : "";
   const renderKey = [
     cfg.shape,
-    cfg.sizeFt,
+    result.effectiveSizeFt,
     cfg.includeCaster ? "1" : "0",
     cfg.damageType ?? "",
     casterToken?.id ?? "",
@@ -300,6 +359,7 @@ async function renderSinglePreview(
     result.originGrid.y,
     result.direction ?? "",
     result.cells.length,
+    freehandKey,
     caughtKey,
   ].join("|");
 
@@ -316,6 +376,29 @@ async function renderSinglePreview(
 
   const fillColor = getAoeColor(cfg.damageType);
   const items: Item[] = [];
+
+  // Show a crisp gold anchor ring around the caster token for Cone / Line / Emanation
+  if (
+    casterToken &&
+    (cfg.shape === "cone" || cfg.shape === "line" || cfg.shape === "emanation")
+  ) {
+    items.push(
+      buildShape()
+        .shapeType("CIRCLE")
+        .width(dpi * 1.04)
+        .height(dpi * 1.04)
+        .position({ x: casterToken.position.x, y: casterToken.position.y })
+        .fillOpacity(0)
+        .strokeColor("#fbbf24")
+        .strokeOpacity(0.95)
+        .strokeWidth(5)
+        .layer("POINTER")
+        .locked(true)
+        .disableHit(true)
+        .metadata({ [PREVIEW_META_KEY]: true })
+        .build()
+    );
+  }
 
   // Draw affected grid squares
   for (const cell of result.cells) {
@@ -445,7 +528,10 @@ function triggerDynamicPreviewRefresh(): void {
 
     if (cursor) {
       schedulePreviewRender(cursor);
-    } else if (runtime.config.shape !== "burst") {
+    } else if (
+      runtime.config.shape !== "burst" &&
+      runtime.config.shape !== "freehand"
+    ) {
       void clearLocalPreview();
       runtime.onPreviewUpdate?.({
         squaresCount: 0,
@@ -476,6 +562,7 @@ export function setActiveAoeConfig(config: ActiveAoeConfig | null): void {
 export async function activateObrAoeTool(config: ActiveAoeConfig): Promise<void> {
   runtime.config = config;
   runtime.lastRenderKey = null;
+  resetDragState();
   if (!OBR.isAvailable || !OBR.isReady) return;
   await clearLocalPreview();
   await refreshSceneCache();
@@ -484,10 +571,22 @@ export async function activateObrAoeTool(config: ActiveAoeConfig): Promise<void>
   runtime.isToolActive = true;
   runtime.onToolActiveChange?.(true);
   triggerDynamicPreviewRefresh();
+
+  const needsCaster =
+    config.shape === "cone" ||
+    config.shape === "line" ||
+    config.shape === "emanation";
+  if (needsCaster && !resolveCasterToken()) {
+    await OBR.notification.show(
+      `Click your character token first to anchor the ${config.shape}, then aim & click/drag!`,
+      "INFO"
+    );
+  }
 }
 
 export async function deactivateObrAoeTool(): Promise<void> {
   runtime.isToolActive = false;
+  resetDragState();
   runtime.onToolActiveChange?.(false);
   await clearLocalPreview();
   if (!OBR.isAvailable || !OBR.isReady) return;
@@ -498,14 +597,143 @@ export async function deactivateObrAoeTool(): Promise<void> {
   }
 }
 
+async function commitAoeAtPointer(pointerPosition: {
+  x: number;
+  y: number;
+}): Promise<void> {
+  const cfg = runtime.config;
+  if (!cfg) {
+    await OBR.notification.show(
+      "Choose an Area action before placing an AoE.",
+      "WARNING"
+    );
+    return;
+  }
+
+  await refreshSceneCache();
+  const dpi = runtime.cachedDpi;
+
+  // Interactive fallback: if Cone/Line/Emanation has no caster token yet,
+  // clicking directly on a token anchors it as the caster token immediately!
+  const needsCaster =
+    cfg.shape === "cone" ||
+    cfg.shape === "line" ||
+    cfg.shape === "emanation";
+  if (needsCaster && !resolveCasterToken()) {
+    const clickedCell = worldToGridCell(pointerPosition.x, pointerPosition.y, dpi);
+    const clickedTokens = findOverlappingTokens(
+      [clickedCell],
+      runtime.cachedTokens,
+      dpi
+    );
+    if (clickedTokens.length > 0) {
+      runtime.pinnedCasterTokenId = clickedTokens[0].id;
+      runtime.lastRenderKey = null;
+      await OBR.notification.show(
+        `Anchored ${cfg.shape} to ${clickedTokens[0].name}. Now aim & click or drag to place!`,
+        "INFO"
+      );
+      triggerDynamicPreviewRefresh();
+      return;
+    }
+    await OBR.notification.show(
+      `Click your character token on the map to anchor the ${cfg.shape} first.`,
+      "WARNING"
+    );
+    return;
+  }
+
+  const result = computeCurrentCellsAndOrigin(pointerPosition);
+  if (result.missingCasterToken || result.cells.length === 0) {
+    await OBR.notification.show(
+      `Click your character token first to anchor the ${cfg.shape}.`,
+      "WARNING"
+    );
+    return;
+  }
+
+  const caughtTargets = findOverlappingTokens(
+    result.cells,
+    runtime.cachedTokens,
+    dpi
+  );
+
+  const spatialSummary = buildSpatialSummary({
+    shape: cfg.shape,
+    sizeFt: result.effectiveSizeFt,
+    originGrid: result.originGrid,
+    direction: result.direction,
+    includeCaster: cfg.includeCaster,
+    affectedSquaresCount: result.cells.length,
+    caughtTargets,
+  });
+
+  if (cfg.captureOnly) {
+    const capturedCells = result.cells;
+    const capturedSizeFt = result.effectiveSizeFt;
+    await deactivateObrAoeTool();
+    runtime.onAreaCaptured?.({
+      shape: cfg.shape,
+      sizeFt: capturedSizeFt,
+      caughtTargets,
+      squares: capturedCells,
+      spatialSummary,
+      damageType: cfg.damageType,
+      spellName: cfg.spellName,
+    });
+    await OBR.notification.show(
+      `Area drawn: caught ${caughtTargets.length} token${caughtTargets.length === 1 ? "" : "s"}. Review & send!`,
+      "INFO"
+    );
+    return;
+  }
+
+  const payload: SaveRequestPayload = {
+    id: crypto.randomUUID(),
+    timestamp: Date.now(),
+    casterPlayerId: runtime.playerId,
+    casterCharacterKey: cfg.casterCharacterKey,
+    casterName: cfg.casterName,
+    spellName: cfg.spellName,
+    spellRank: cfg.spellRank,
+    saveType: cfg.saveType,
+    saveDc: cfg.saveDc,
+    damageType: cfg.damageType,
+    rolledDamage: cfg.rolledDamage,
+    spatialSummary,
+    targets: caughtTargets.map((t) => ({ tokenId: t.id, tokenName: t.name })),
+  };
+
+  resetDragState();
+  await clearLocalPreview();
+  await Promise.all([
+    broadcastCastFlash({
+      id: crypto.randomUUID(),
+      squares: result.cells,
+      color: getAoeColor(cfg.damageType),
+      durationMs: DEFAULT_FLASH_DURATION_MS,
+      spellName: cfg.spellName,
+    }),
+    broadcastSaveRequested(payload),
+  ]);
+  runtime.onCastCommitted?.(payload, cfg.actionCost ?? 2);
+
+  await OBR.notification.show(
+    `${cfg.spellName}: sent ${caughtTargets.length} save request${caughtTargets.length === 1 ? "" : "s"} to GM.`,
+    "SUCCESS"
+  );
+}
+
 export async function registerAoeTool(options: {
   playerId: string;
+  isGm?: boolean;
   onPreviewUpdate: (preview: AoeLivePreviewState) => void;
   onToolActiveChange?: (active: boolean) => void;
   onCastCommitted: (payload: SaveRequestPayload, actionCost: 1 | 2 | 3) => void;
   onAreaCaptured?: (captured: AoeAreaCapturedEvent) => void;
 }): Promise<() => void> {
   runtime.playerId = options.playerId;
+  runtime.isGm = Boolean(options.isGm);
   runtime.onPreviewUpdate = options.onPreviewUpdate;
   runtime.onToolActiveChange = options.onToolActiveChange;
   runtime.onCastCommitted = options.onCastCommitted;
@@ -536,7 +764,7 @@ export async function registerAoeTool(options: {
     icons: [
       {
         icon: ICON_URL,
-        label: "Cast PF2e AoE",
+        label: "Draw / Place PF2e AoE",
         filter: {
           activeTools: [AOE_TOOL_ID],
         },
@@ -545,6 +773,7 @@ export async function registerAoeTool(options: {
     cursors: [{ cursor: "crosshair" }],
     async onActivate() {
       runtime.isToolActive = true;
+      resetDragState();
       runtime.onToolActiveChange?.(true);
       await clearLocalPreview();
       await refreshSceneCache();
@@ -552,6 +781,7 @@ export async function registerAoeTool(options: {
     },
     async onDeactivate() {
       runtime.isToolActive = false;
+      resetDragState();
       runtime.onToolActiveChange?.(false);
       await clearLocalPreview();
     },
@@ -559,103 +789,89 @@ export async function registerAoeTool(options: {
       if (!runtime.config) return;
       schedulePreviewRender(event.pointerPosition);
     },
-    async onToolClick(_context, event) {
+    async onToolDragStart(_context, event) {
       const cfg = runtime.config;
-      if (!cfg) {
-        await OBR.notification.show(
-          "Select a spell in PF2e Flow Fight Tracker before placing an AoE.",
-          "WARNING"
+      if (!cfg) return;
+      resetDragState();
+      runtime.dragOriginWorld = event.pointerPosition;
+      if (cfg.shape === "freehand") {
+        const cell = worldToGridCell(
+          event.pointerPosition.x,
+          event.pointerPosition.y,
+          runtime.cachedDpi
         );
+        runtime.freehandCells.set(`${cell.x},${cell.y}`, cell);
+        runtime.lastFreehandCell = cell;
+      }
+      schedulePreviewRender(event.pointerPosition);
+    },
+    onToolDragMove(_context, event) {
+      const cfg = runtime.config;
+      if (!cfg) return;
+      const ptr = event.pointerPosition;
+      if (cfg.shape === "freehand") {
+        const cell = worldToGridCell(ptr.x, ptr.y, runtime.cachedDpi);
+        const seg = runtime.lastFreehandCell
+          ? interpolateFreehandCells(runtime.lastFreehandCell, cell)
+          : [cell];
+        for (const c of seg) {
+          runtime.freehandCells.set(`${c.x},${c.y}`, c);
+        }
+        runtime.lastFreehandCell = cell;
+        schedulePreviewRender(ptr);
         return;
       }
-
-      await refreshSceneCache();
-      const dpi = runtime.cachedDpi;
-      const casterToken = resolveCasterToken();
-      const result = computeAoeArea({
-        shape: cfg.shape,
-        sizeFt: cfg.sizeFt,
-        cursorWorld: event.pointerPosition,
-        casterToken,
-        dpi,
-        includeCaster: cfg.includeCaster,
-      });
-
-      if (result.missingCasterToken) {
-        await OBR.notification.show(
-          `Select or link a Caster Token for ${cfg.shape} spells (PF2e rules require originating from the caster's space).`,
-          "WARNING"
-        );
-        return;
-      }
-
-      const caughtTargets = findOverlappingTokens(
-        result.cells,
-        runtime.cachedTokens,
-        dpi
-      );
-
-      const spatialSummary = buildSpatialSummary({
-        shape: cfg.shape,
-        sizeFt: cfg.sizeFt,
-        originGrid: result.originGrid,
-        direction: result.direction,
-        includeCaster: cfg.includeCaster,
-        affectedSquaresCount: result.cells.length,
-        caughtTargets,
-      });
-
-      if (cfg.captureOnly) {
-        await deactivateObrAoeTool();
-        runtime.onAreaCaptured?.({
-          shape: cfg.shape,
-          sizeFt: cfg.sizeFt,
-          caughtTargets,
-          squares: result.cells,
-          spatialSummary,
-          damageType: cfg.damageType,
-          spellName: cfg.spellName,
+      if (cfg.shape === "burst" && runtime.dragOriginWorld) {
+        runtime.draggedSizeFt = computeDraggedAoeSizeFt({
+          originWorld: runtime.dragOriginWorld,
+          cursorWorld: ptr,
+          dpi: runtime.cachedDpi,
+          minFt: 5,
+          maxFt: 120,
         });
-        await OBR.notification.show(
-          `Area placed: caught ${caughtTargets.length} token${caughtTargets.length === 1 ? "" : "s"}. Review & send!`,
-          "INFO"
-        );
-        return;
+      } else if (cfg.shape === "emanation") {
+        const caster = resolveCasterToken();
+        if (caster) {
+          runtime.draggedSizeFt = computeDraggedAoeSizeFt({
+            originWorld: caster.position,
+            cursorWorld: ptr,
+            dpi: runtime.cachedDpi,
+            minFt: 5,
+            maxFt: 120,
+          });
+        }
       }
-
-      const payload: SaveRequestPayload = {
-        id: crypto.randomUUID(),
-        timestamp: Date.now(),
-        casterPlayerId: runtime.playerId,
-        casterCharacterKey: cfg.casterCharacterKey,
-        casterName: cfg.casterName,
-        spellName: cfg.spellName,
-        spellRank: cfg.spellRank,
-        saveType: cfg.saveType,
-        saveDc: cfg.saveDc,
-        damageType: cfg.damageType,
-        rolledDamage: cfg.rolledDamage,
-        spatialSummary,
-        targets: caughtTargets.map((t) => ({ tokenId: t.id, tokenName: t.name })),
-      };
-
-      await clearLocalPreview();
-      await Promise.all([
-        broadcastCastFlash({
-          id: crypto.randomUUID(),
-          squares: result.cells,
-          color: getAoeColor(cfg.damageType),
-          durationMs: DEFAULT_FLASH_DURATION_MS,
-          spellName: cfg.spellName,
-        }),
-        broadcastSaveRequested(payload),
-      ]);
-      runtime.onCastCommitted?.(payload, cfg.actionCost ?? 2);
-
-      await OBR.notification.show(
-        `${cfg.spellName}: sent ${caughtTargets.length} save request${caughtTargets.length === 1 ? "" : "s"} to GM.`,
-        "SUCCESS"
-      );
+      // Cone & Line: keep PF2e caster origin and configured size (aiming smoothly as you drag!)
+      schedulePreviewRender(ptr);
+    },
+    async onToolDragEnd(_context, event) {
+      if (!runtime.config) return;
+      if (runtime.config.shape === "freehand") {
+        const cell = worldToGridCell(
+          event.pointerPosition.x,
+          event.pointerPosition.y,
+          runtime.cachedDpi
+        );
+        const seg = runtime.lastFreehandCell
+          ? interpolateFreehandCells(runtime.lastFreehandCell, cell)
+          : [cell];
+        for (const c of seg) {
+          runtime.freehandCells.set(`${c.x},${c.y}`, c);
+        }
+      }
+      await commitAoeAtPointer(event.pointerPosition);
+    },
+    onToolDragCancel() {
+      resetDragState();
+      void clearLocalPreview();
+    },
+    async onToolClick(_context, event) {
+      await commitAoeAtPointer(event.pointerPosition);
+    },
+    async onKeyDown(_context, event) {
+      if (event.key === "Escape") {
+        await deactivateObrAoeTool();
+      }
     },
   });
 

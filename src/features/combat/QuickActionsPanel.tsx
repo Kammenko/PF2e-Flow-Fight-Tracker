@@ -7,6 +7,7 @@ import {
   RotateCcw,
   Send,
   SlidersHorizontal,
+  Sparkles,
   Swords,
   X,
 } from "lucide-react";
@@ -47,6 +48,8 @@ import {
   type QuickTargetOption,
 } from "./quickActionHelpers";
 
+export type QuickActionMode = "strike" | "spell" | "area";
+
 export interface QuickActionsPanelProps {
   isGm: boolean;
   isHubMode: boolean;
@@ -57,6 +60,7 @@ export interface QuickActionsPanelProps {
   activeCharacter: CharacterSheet | null;
   combatants: QuickTargetOption[];
   selectedTarget: TokenRef | null;
+  requestedMode?: { mode: QuickActionMode; nonce: number } | null;
   isObrAvailable: boolean;
   isAoeToolActive: boolean;
   lastCapturedArea: AoeAreaCapturedEvent | null;
@@ -79,6 +83,7 @@ const SHAPE_OPTIONS: Array<{ id: AoeShape; label: string }> = [
   { id: "cone", label: "Cone" },
   { id: "line", label: "Line" },
   { id: "emanation", label: "Emanation" },
+  { id: "freehand", label: "Draw" },
 ];
 
 const SAVE_OPTIONS: Array<{ id: "reflex" | "fortitude" | "will"; label: string }> = [
@@ -119,6 +124,7 @@ export function QuickActionsPanel({
   activeCharacter,
   combatants,
   selectedTarget,
+  requestedMode,
   isObrAvailable,
   isAoeToolActive,
   lastCapturedArea,
@@ -133,7 +139,7 @@ export function QuickActionsPanel({
   playerId,
   onSwitchToFullPanel,
 }: QuickActionsPanelProps) {
-  const [mode, setMode] = useState<"strike" | "area">("strike");
+  const [mode, setMode] = useState<QuickActionMode>("strike");
 
   // Strike fields
   const [strikeTargetId, setStrikeTargetId] = useState<string>("");
@@ -144,7 +150,23 @@ export function QuickActionsPanel({
     makeDamageRow("", "slashing"),
   ]);
 
-  // Area fields (freehand first — zero mandatory spell hunting!)
+  // Spell (single / multi-target Save or Spell Attack) fields
+  const [spellName, setSpellName] = useState<string>("");
+  const [spellResolution, setSpellResolution] = useState<"save" | "attack">("save");
+  const [spellTargetIds, setSpellTargetIds] = useState<string[]>([]);
+  const [spellAddTargetDraft, setSpellAddTargetDraft] = useState<string>("");
+  const [spellDie, setSpellDie] = useState<string>("");
+  const [spellTotal, setSpellTotal] = useState<string>("");
+  const [spellSaveType, setSpellSaveType] = useState<
+    "reflex" | "fortitude" | "will"
+  >("reflex");
+  const [spellSaveDc, setSpellSaveDc] = useState<string>("22");
+  const [spellBasicSave, setSpellBasicSave] = useState<boolean>(true);
+  const [spellDamageRows, setSpellDamageRows] = useState<QuickDamageDraft[]>([
+    makeDamageRow("", "electricity"),
+  ]);
+
+  // Area (drawable AoE on Owlbear) fields
   const [areaName, setAreaName] = useState<string>("");
   const [areaShape, setAreaShape] = useState<AoeShape>("burst");
   const [areaSizeFt, setAreaSizeFt] = useState<number>(20);
@@ -173,38 +195,57 @@ export function QuickActionsPanel({
     [combatants]
   );
 
-  // Sync map-clicked token into Strike target automatically
+  // Switch mode when user clicks Strike / Spell / Area from the map target action bar
+  useEffect(() => {
+    if (requestedMode) {
+      setMode(requestedMode.mode);
+      setErrorNotice(null);
+    }
+  }, [requestedMode]);
+
+  // Sync map-clicked token (monster, NPC, or ally!) into Strike & Spell target automatically
   useEffect(() => {
     if (!selectedTarget) return;
+    let resolvedId = "";
     const byToken = combatants.find((c) => c.linkedTokenId === selectedTarget.id);
     if (byToken) {
-      setStrikeTargetId(byToken.id);
-      return;
+      resolvedId = byToken.id;
+    } else {
+      const lower = selectedTarget.name.trim().toLowerCase();
+      const byName = combatants.find((c) => c.name.trim().toLowerCase() === lower);
+      if (byName) {
+        resolvedId = byName.id;
+      } else if (!isHubMode) {
+        resolvedId = selectedTarget.id;
+      }
     }
-    const lower = selectedTarget.name.trim().toLowerCase();
-    const byName = combatants.find((c) => c.name.trim().toLowerCase() === lower);
-    if (byName) {
-      setStrikeTargetId(byName.id);
-    } else if (!isHubMode) {
-      setStrikeTargetId(selectedTarget.id);
-    }
+    if (!resolvedId) return;
+    setStrikeTargetId(resolvedId);
+    setSpellTargetIds((prev) =>
+      prev.length <= 1 ? [resolvedId] : prev.includes(resolvedId) ? prev : [...prev, resolvedId]
+    );
   }, [selectedTarget, combatants, isHubMode]);
 
-  // Default Strike target to first non-defeated enemy if none chosen yet
+  // Default Strike & Spell target to first non-defeated enemy if none chosen yet
   useEffect(() => {
-    if (strikeTargetId && combatantById.has(strikeTargetId)) return;
     const firstEnemy = combatants.find((c) => c.kind !== "pc" && !c.isDefeated);
-    if (firstEnemy) {
+    if (!firstEnemy) return;
+    if (!strikeTargetId || !combatantById.has(strikeTargetId)) {
       setStrikeTargetId(firstEnemy.id);
     }
-  }, [combatants, strikeTargetId, combatantById]);
+    if (spellTargetIds.length === 0) {
+      setSpellTargetIds([firstEnemy.id]);
+    }
+  }, [combatants, strikeTargetId, spellTargetIds.length, combatantById]);
 
-  // Consume newly placed AoE area captured from the Owlbear map
+  // Consume newly drawn/placed AoE area captured from the Owlbear map
   useEffect(() => {
     if (!lastCapturedArea) return;
     setMode("area");
     setAreaShape(lastCapturedArea.shape);
-    setAreaSizeFt(lastCapturedArea.sizeFt);
+    if (lastCapturedArea.shape !== "freehand" && lastCapturedArea.sizeFt > 0) {
+      setAreaSizeFt(lastCapturedArea.sizeFt);
+    }
     setCapturedSquares(lastCapturedArea.squares);
     setCapturedSummaryText(lastCapturedArea.spatialSummary.summaryText);
 
@@ -253,7 +294,10 @@ export function QuickActionsPanel({
       }
     }
     for (const fg of activeCharacter.focusSpellGroups ?? []) {
-      for (const sName of [...(fg.focusSpells ?? []), ...(fg.focusCantrips ?? [])]) {
+      for (const sName of [
+        ...(fg.focusSpells ?? []),
+        ...(fg.focusCantrips ?? []),
+      ]) {
         const key = sName.trim().toLowerCase();
         if (seen.has(key)) continue;
         seen.add(key);
@@ -270,12 +314,34 @@ export function QuickActionsPanel({
     setStrikeDamageRows([makeDamageRow("", mapWeaponDamageType(w.damageType))]);
   };
 
-  const handleQuickFillSpell = (spellName: string) => {
-    const entry = quickSpells.find((s) => s.name === spellName);
+  const handleQuickFillSpellInto = (targetMode: "spell" | "area", name: string) => {
+    const entry = quickSpells.find((s) => s.name === name);
     if (!entry) return;
+    const meta = lookupSpellMetadata(entry.name);
+    if (targetMode === "spell") {
+      setSpellName(entry.name);
+      setSpellSaveDc(String(entry.dc));
+      if (meta) {
+        if (meta.save === "Spell Attack") {
+          setSpellResolution("attack");
+        } else {
+          setSpellResolution("save");
+          if (meta.save === "Fortitude") setSpellSaveType("fortitude");
+          else if (meta.save === "Will") setSpellSaveType("will");
+          else setSpellSaveType("reflex");
+          if (typeof meta.isBasicSave === "boolean") {
+            setSpellBasicSave(meta.isBasicSave);
+          }
+        }
+        if (meta.damageType) {
+          setSpellDamageRows([makeDamageRow("", meta.damageType.toLowerCase())]);
+        }
+      }
+      return;
+    }
+
     setAreaName(entry.name);
     setSaveDc(String(entry.dc));
-    const meta = lookupSpellMetadata(entry.name);
     if (meta) {
       if (meta.area?.shape) setAreaShape(meta.area.shape);
       if (meta.area?.sizeFt) setAreaSizeFt(meta.area.sizeFt);
@@ -334,23 +400,51 @@ export function QuickActionsPanel({
     setErrorNotice(null);
     setSentNotice(null);
 
-    const activeTargets = mode === "strike" ? (strikeTargetId ? [strikeTargetId] : []) : areaTargetIds;
+    const activeTargets =
+      mode === "strike"
+        ? strikeTargetId
+          ? [strikeTargetId]
+          : []
+        : mode === "spell"
+        ? spellTargetIds
+        : areaTargetIds;
+
+    const activeDamageRows =
+      mode === "strike"
+        ? strikeDamageRows
+        : mode === "spell"
+        ? spellDamageRows
+        : areaDamageRows;
 
     if (isHubMode && onSendHubCommand) {
       const built = buildReportActionCommand({
         mode,
         fightId: hubFightId ?? "",
         actorId: actorId ?? "",
-        name: mode === "strike" ? strikeName : areaName,
-        damageRows: mode === "strike" ? strikeDamageRows : areaDamageRows,
+        name:
+          mode === "strike"
+            ? strikeName
+            : mode === "spell"
+            ? spellName
+            : areaName,
+        damageRows: activeDamageRows,
         targets: activeTargets,
+        spellResolution: mode === "spell" ? spellResolution : undefined,
         save:
           mode === "area"
             ? { type: saveType, dc: saveDc, basic: basicSave }
+            : mode === "spell" && spellResolution === "save"
+            ? {
+                type: spellSaveType,
+                dc: spellSaveDc,
+                basic: spellBasicSave,
+              }
             : undefined,
         attack:
           mode === "strike"
             ? { die: attackDie, total: attackTotal }
+            : mode === "spell" && spellResolution === "attack"
+            ? { die: spellDie, total: spellTotal }
             : undefined,
       });
 
@@ -366,7 +460,6 @@ export function QuickActionsPanel({
           setErrorNotice(formatReportActionError(res));
           return;
         }
-        // Trigger room-wide AoE flash on map if player placed squares
         if (mode === "area" && capturedSquares.length > 0) {
           void broadcastCastFlash({
             id: crypto.randomUUID(),
@@ -376,12 +469,16 @@ export function QuickActionsPanel({
             spellName: built.command.name,
           });
         }
-        const cost: 1 | 2 = mode === "area" ? 2 : 1;
+        const cost: 1 | 2 = mode === "strike" ? 1 : 2;
+        const isAttackRoll =
+          mode === "strike" ||
+          (mode === "spell" && spellResolution === "attack");
         onUpdateTurnEconomy((prev) => ({
           ...prev,
           actionsUsed: spendActionPips(prev.actionsUsed, cost),
-          attacksThisTurn:
-            mode === "strike" ? prev.attacksThisTurn + 1 : prev.attacksThisTurn,
+          attacksThisTurn: isAttackRoll
+            ? prev.attacksThisTurn + 1
+            : prev.attacksThisTurn,
         }));
         setSentNotice(`Sent: ${built.command.name} to Hub`);
       } finally {
@@ -391,24 +488,29 @@ export function QuickActionsPanel({
     }
 
     // Standalone local fallback (no Hub connected)
-    const cleanDamage = normalizeDamageDrafts(
-      mode === "strike" ? strikeDamageRows : areaDamageRows
-    );
+    const cleanDamage = normalizeDamageDrafts(activeDamageRows);
     const totalDmg = cleanDamage.reduce((sum, d) => sum + d.amount, 0);
-    const primaryType = cleanDamage[0]?.type ?? (mode === "area" ? "fire" : "slashing");
+    const primaryType =
+      cleanDamage[0]?.type ?? (mode === "strike" ? "slashing" : "fire");
 
-    if (mode === "strike") {
-      if (!strikeTargetId) {
-        setErrorNotice("Pick a target first.");
+    if (mode === "strike" || (mode === "spell" && spellResolution === "attack")) {
+      const targetId = activeTargets[0];
+      if (!targetId) {
+        setErrorNotice("Pick a target on the map or from the list first.");
         return;
       }
-      const target = combatantById.get(strikeTargetId);
-      const label = strikeName.trim() || "Strike";
-      const totalRoll = Number(attackTotal);
+      const target = combatantById.get(targetId);
+      const label =
+        mode === "strike"
+          ? strikeName.trim() || "Strike"
+          : spellName.trim() || "Spell Attack";
+      const totalRoll = Number(mode === "strike" ? attackTotal : spellTotal);
+      const dieRoll = mode === "strike" ? attackDie : spellDie;
+
       onLogStandaloneEvent?.({
         id: crypto.randomUUID(),
         timestamp: Date.now(),
-        kind: "weapon_strike",
+        kind: mode === "strike" ? "weapon_strike" : "spell_attack",
         actorCharacterKey: activeCharacter?.characterKey ?? actorId ?? "freehand",
         actorName,
         actionName: label,
@@ -418,25 +520,35 @@ export function QuickActionsPanel({
         damage: totalDmg > 0 ? totalDmg : undefined,
         damageType: totalDmg > 0 ? primaryType : undefined,
         notes: Number.isFinite(totalRoll)
-          ? `Roll total ${totalRoll}${attackDie ? ` (d20: ${attackDie})` : ""}`
+          ? `Roll total ${totalRoll}${dieRoll ? ` (d20: ${dieRoll})` : ""}`
           : undefined,
         isHighlight: totalDmg > 0,
       });
       onUpdateTurnEconomy((prev) => ({
         ...prev,
-        actionsUsed: spendActionPips(prev.actionsUsed, 1),
+        actionsUsed: spendActionPips(prev.actionsUsed, mode === "strike" ? 1 : 2),
         attacksThisTurn: prev.attacksThisTurn + 1,
       }));
       setSentNotice(`Logged: ${label}`);
       return;
     }
 
-    // Standalone Area -> broadcast to local GM Saves queue + room-wide cast flash
-    if (areaTargetIds.length === 0) {
-      setErrorNotice("Place the area on the map or add at least one target.");
+    // Standalone Save Spell or Area -> broadcast to local GM Saves queue + cast flash
+    if (activeTargets.length === 0) {
+      setErrorNotice(
+        mode === "area"
+          ? "Draw the area on the map or add at least one target."
+          : "Pick at least one target first."
+      );
       return;
     }
-    const label = areaName.trim() || "Area Effect";
+    const label =
+      mode === "area"
+        ? areaName.trim() || "Area Effect"
+        : spellName.trim() || "Spell";
+    const chosenSave = mode === "area" ? saveType : spellSaveType;
+    const chosenDc = Number(mode === "area" ? saveDc : spellSaveDc) || 20;
+
     const payload: SaveRequestPayload = {
       id: crypto.randomUUID(),
       timestamp: Date.now(),
@@ -444,23 +556,25 @@ export function QuickActionsPanel({
       casterCharacterKey: activeCharacter?.characterKey ?? actorId ?? "freehand",
       casterName: actorName,
       spellName: label,
-      saveType: mapSaveTypeToTitle(saveType),
-      saveDc: Number(saveDc) || 20,
+      saveType: mapSaveTypeToTitle(chosenSave),
+      saveDc: chosenDc,
       damageType: primaryType,
       rolledDamage: totalDmg > 0 ? totalDmg : undefined,
       spatialSummary: {
-        shape: areaShape,
-        sizeFt: areaSizeFt,
+        shape: mode === "area" ? areaShape : "burst",
+        sizeFt: mode === "area" ? areaSizeFt : 5,
         originGrid: { x: 0, y: 0 },
         includeCaster,
-        affectedSquaresCount: capturedSquares.length,
-        caughtTargetNames: areaTargetIds.map(
+        affectedSquaresCount: mode === "area" ? capturedSquares.length : activeTargets.length,
+        caughtTargetNames: activeTargets.map(
           (id) => combatantById.get(id)?.name ?? id
         ),
         summaryText:
-          capturedSummaryText || `${areaSizeFt} ft ${areaShape} (${label})`,
+          mode === "area"
+            ? capturedSummaryText || `${areaSizeFt} ft ${areaShape} (${label})`
+            : `${label} targeting ${activeTargets.length} creature(s)`,
       },
-      targets: areaTargetIds.map((id) => {
+      targets: activeTargets.map((id) => {
         const c = combatantById.get(id);
         return {
           tokenId: c?.linkedTokenId ?? id,
@@ -469,7 +583,7 @@ export function QuickActionsPanel({
       }),
     };
     await broadcastSaveRequested(payload);
-    if (capturedSquares.length > 0) {
+    if (mode === "area" && capturedSquares.length > 0) {
       await broadcastCastFlash({
         id: crypto.randomUUID(),
         squares: capturedSquares,
@@ -483,12 +597,15 @@ export function QuickActionsPanel({
       actionsUsed: spendActionPips(prev.actionsUsed, 2),
     }));
     setSentNotice(
-      `Sent ${label} (${areaTargetIds.length} target${areaTargetIds.length === 1 ? "" : "s"}) to GM Saves`
+      `Sent ${label} (${activeTargets.length} target${activeTargets.length === 1 ? "" : "s"}) to GM Saves`
     );
   };
 
   const addableAreaCombatants = combatants.filter(
     (c) => !areaTargetIds.includes(c.id) && c.id !== actorId
+  );
+  const addableSpellCombatants = combatants.filter(
+    (c) => !spellTargetIds.includes(c.id)
   );
 
   const mapHintText =
@@ -497,6 +614,73 @@ export function QuickActionsPanel({
       : turnEconomy.attacksThisTurn === 1
       ? "2nd attack (-5 / -4 agile)"
       : "3rd+ attack (-10 / -8 agile)";
+
+  const areaHelperText =
+    areaShape === "freehand"
+      ? "Click and drag across the grid to draw any custom area."
+      : areaShape === "burst"
+      ? "Click to place at Size, or click-drag outward from center to size visually."
+      : "Originates from your token per PF2e rules. Aim & click (or drag) on the map.";
+
+  const renderDamageEditor = (
+    rows: QuickDamageDraft[],
+    setter: React.Dispatch<React.SetStateAction<QuickDamageDraft[]>>,
+    defaultExtraType: string
+  ) => (
+    <div className="stack-xs">
+      <div className="btn-row-spread">
+        <span className="field-label">Damage</span>
+        <button
+          type="button"
+          className="btn btn-ghost btn-xs"
+          onClick={() =>
+            setter((prev) => [...prev, makeDamageRow("", defaultExtraType)])
+          }
+        >
+          <Plus size={11} /> Damage type
+        </button>
+      </div>
+      {rows.map((row) => (
+        <div key={row.id} className="qa-damage-row">
+          <input
+            type="number"
+            min={0}
+            className="input input-xs"
+            placeholder="Amt"
+            value={row.amount}
+            onChange={(e) =>
+              updateDamageRow(setter, row.id, { amount: e.target.value })
+            }
+          />
+          <select
+            className="select input-xs"
+            value={row.type}
+            onChange={(e) =>
+              updateDamageRow(setter, row.id, { type: e.target.value })
+            }
+          >
+            {QUICK_DAMAGE_TYPES.map((t) => (
+              <option key={t} value={t}>
+                {t}
+              </option>
+            ))}
+          </select>
+          {rows.length > 1 ? (
+            <button
+              type="button"
+              className="btn-icon"
+              aria-label="Remove damage row"
+              onClick={() => removeDamageRow(setter, row.id)}
+            >
+              <X size={12} />
+            </button>
+          ) : (
+            <span />
+          )}
+        </div>
+      ))}
+    </div>
+  );
 
   return (
     <div className="panel-stack">
@@ -559,8 +743,12 @@ export function QuickActionsPanel({
         </div>
       </section>
 
-      {/* Freehand Strike | Area Segmented Toggle */}
-      <div className="qa-segmented" role="tablist" aria-label="Action type">
+      {/* Freehand Strike | Spell | Area Segmented Toggle */}
+      <div
+        className="qa-segmented qa-segmented-3"
+        role="tablist"
+        aria-label="Action type"
+      >
         <button
           type="button"
           role="tab"
@@ -572,6 +760,18 @@ export function QuickActionsPanel({
           }}
         >
           <Swords size={13} /> Strike
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={mode === "spell"}
+          className={`qa-seg-btn ${mode === "spell" ? "qa-seg-btn-active" : ""}`}
+          onClick={() => {
+            setMode("spell");
+            setErrorNotice(null);
+          }}
+        >
+          <Sparkles size={13} /> Spell
         </button>
         <button
           type="button"
@@ -589,9 +789,8 @@ export function QuickActionsPanel({
 
       {/* Main Freehand Action Card */}
       <section className="card">
-        {mode === "strike" ? (
+        {mode === "strike" && (
           <div className="stack-sm">
-            {/* Optional 1-tap weapon quick-fill when local Pathbuilder sheet exists */}
             {quickWeapons.length > 0 && (
               <div className="field-row">
                 <label className="field-label" htmlFor="qa-weapon-fill">
@@ -616,7 +815,7 @@ export function QuickActionsPanel({
             <div className="field-row">
               <div className="btn-row-spread">
                 <label className="field-label" htmlFor="qa-strike-target">
-                  Target
+                  Target (click any token on map)
                 </label>
                 <span className="row-sub">{mapHintText}</span>
               </div>
@@ -626,10 +825,11 @@ export function QuickActionsPanel({
                 value={strikeTargetId}
                 onChange={(e) => setStrikeTargetId(e.target.value)}
               >
-                <option value="">-- Pick target (or right-click token on map) --</option>
+                <option value="">-- Click token on map or pick here --</option>
                 {combatants.map((c) => (
                   <option key={c.id} value={c.id}>
                     {c.name}
+                    {c.kind === "pc" ? " (Ally)" : ""}
                     {c.isDefeated ? " (Down)" : ""}
                   </option>
                 ))}
@@ -644,7 +844,7 @@ export function QuickActionsPanel({
                 id="qa-strike-name"
                 type="text"
                 className="input"
-                placeholder="e.g. Longsword, Fist, Telekinetic Projectile"
+                placeholder="e.g. Longsword, Fist, Shortbow"
                 value={strikeName}
                 onChange={(e) => setStrikeName(e.target.value)}
               />
@@ -681,70 +881,222 @@ export function QuickActionsPanel({
               </div>
             </div>
 
+            {renderDamageEditor(strikeDamageRows, setStrikeDamageRows, "fire")}
+          </div>
+        )}
+
+        {mode === "spell" && (
+          <div className="stack-sm">
+            {quickSpells.length > 0 && (
+              <div className="field-row">
+                <label className="field-label" htmlFor="qa-single-spell-fill">
+                  Quick-fill from Sheet (optional)
+                </label>
+                <select
+                  id="qa-single-spell-fill"
+                  className="select input-xs"
+                  value=""
+                  onChange={(e) => handleQuickFillSpellInto("spell", e.target.value)}
+                >
+                  <option value="">-- Prefill a spell (or type freely below) --</option>
+                  {quickSpells.map((s) => (
+                    <option key={s.name} value={s.name}>
+                      {s.name} (DC {s.dc})
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
+
+            <div className="field-row">
+              <label className="field-label" htmlFor="qa-spell-name">
+                Spell name
+              </label>
+              <input
+                id="qa-spell-name"
+                type="text"
+                className="input"
+                placeholder="e.g. Electric Arc, Telekinetic Projectile, Slow"
+                value={spellName}
+                onChange={(e) => setSpellName(e.target.value)}
+              />
+            </div>
+
+            <div className="qa-segmented" role="group" aria-label="Spell resolution">
+              <button
+                type="button"
+                className={`qa-seg-btn ${
+                  spellResolution === "save" ? "qa-seg-btn-active" : ""
+                }`}
+                onClick={() => setSpellResolution("save")}
+              >
+                Save DC
+              </button>
+              <button
+                type="button"
+                className={`qa-seg-btn ${
+                  spellResolution === "attack" ? "qa-seg-btn-active" : ""
+                }`}
+                onClick={() => setSpellResolution("attack")}
+              >
+                Spell Attack
+              </button>
+            </div>
+
+            {/* Target chips (click any token on map OR add multiple targets like Electric Arc!) */}
             <div className="stack-xs">
               <div className="btn-row-spread">
-                <span className="field-label">Damage</span>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-xs"
-                  onClick={() =>
-                    setStrikeDamageRows((prev) => [
-                      ...prev,
-                      makeDamageRow("", "fire"),
-                    ])
-                  }
-                >
-                  <Plus size={11} /> Damage type
-                </button>
-              </div>
-              {strikeDamageRows.map((row) => (
-                <div key={row.id} className="qa-damage-row">
-                  <input
-                    type="number"
-                    min={0}
-                    className="input input-xs"
-                    placeholder="Amt"
-                    value={row.amount}
-                    onChange={(e) =>
-                      updateDamageRow(setStrikeDamageRows, row.id, {
-                        amount: e.target.value,
-                      })
-                    }
-                  />
-                  <select
-                    className="select input-xs"
-                    value={row.type}
-                    onChange={(e) =>
-                      updateDamageRow(setStrikeDamageRows, row.id, {
-                        type: e.target.value,
-                      })
-                    }
+                <span className="field-label">
+                  Targets ({spellTargetIds.length}) · click token on map
+                </span>
+                {spellTargetIds.length > 0 && (
+                  <button
+                    type="button"
+                    className="btn btn-ghost btn-xs"
+                    onClick={() => setSpellTargetIds([])}
                   >
-                    {QUICK_DAMAGE_TYPES.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                  {strikeDamageRows.length > 1 ? (
-                    <button
-                      type="button"
-                      className="btn-icon"
-                      aria-label="Remove damage row"
-                      onClick={() => removeDamageRow(setStrikeDamageRows, row.id)}
-                    >
-                      <X size={12} />
-                    </button>
-                  ) : (
-                    <span />
-                  )}
-                </div>
-              ))}
+                    Clear
+                  </button>
+                )}
+              </div>
+              <div className="qa-chip-wrap">
+                {spellTargetIds.length === 0 ? (
+                  <span className="row-sub">
+                    Click any token on the map or pick below.
+                  </span>
+                ) : (
+                  spellTargetIds.map((id) => {
+                    const label = combatantById.get(id)?.name ?? id;
+                    return (
+                      <span key={id} className="qa-target-chip">
+                        <span>{label}</span>
+                        <button
+                          type="button"
+                          aria-label={`Remove ${label}`}
+                          onClick={() =>
+                            setSpellTargetIds((prev) =>
+                              prev.filter((tid) => tid !== id)
+                            )
+                          }
+                        >
+                          <X size={11} />
+                        </button>
+                      </span>
+                    );
+                  })
+                )}
+              </div>
+              {addableSpellCombatants.length > 0 && (
+                <select
+                  className="select input-xs"
+                  value={spellAddTargetDraft}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    if (!val) return;
+                    setSpellTargetIds((prev) =>
+                      prev.includes(val) ? prev : [...prev, val]
+                    );
+                    setSpellAddTargetDraft("");
+                  }}
+                >
+                  <option value="">+ Add target (monster / NPC / ally)...</option>
+                  {addableSpellCombatants.map((c) => (
+                    <option key={c.id} value={c.id}>
+                      {c.name}
+                      {c.kind === "pc" ? " (Ally)" : ""}
+                    </option>
+                  ))}
+                </select>
+              )}
             </div>
+
+            {spellResolution === "save" ? (
+              <>
+                <div className="two-col">
+                  <div className="field-row">
+                    <label className="field-label" htmlFor="qa-spell-save-type">
+                      Save
+                    </label>
+                    <select
+                      id="qa-spell-save-type"
+                      className="select"
+                      value={spellSaveType}
+                      onChange={(e) =>
+                        setSpellSaveType(
+                          e.target.value as "reflex" | "fortitude" | "will"
+                        )
+                      }
+                    >
+                      {SAVE_OPTIONS.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.label}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                  <div className="field-row">
+                    <label className="field-label" htmlFor="qa-spell-save-dc">
+                      DC
+                    </label>
+                    <input
+                      id="qa-spell-save-dc"
+                      type="number"
+                      min={1}
+                      max={60}
+                      className="input"
+                      value={spellSaveDc}
+                      onChange={(e) => setSpellSaveDc(e.target.value)}
+                    />
+                  </div>
+                </div>
+                <label className="checkbox-row">
+                  <input
+                    type="checkbox"
+                    checked={spellBasicSave}
+                    onChange={(e) => setSpellBasicSave(e.target.checked)}
+                  />
+                  <span>Basic save</span>
+                </label>
+              </>
+            ) : (
+              <div className="two-col">
+                <div className="field-row">
+                  <label className="field-label" htmlFor="qa-spell-die">
+                    d20 die roll
+                  </label>
+                  <input
+                    id="qa-spell-die"
+                    type="number"
+                    min={1}
+                    max={20}
+                    className="input"
+                    placeholder="1-20"
+                    value={spellDie}
+                    onChange={(e) => setSpellDie(e.target.value)}
+                  />
+                </div>
+                <div className="field-row">
+                  <label className="field-label" htmlFor="qa-spell-total">
+                    Spell attack total
+                  </label>
+                  <input
+                    id="qa-spell-total"
+                    type="number"
+                    className="input"
+                    placeholder="e.g. 25"
+                    value={spellTotal}
+                    onChange={(e) => setSpellTotal(e.target.value)}
+                  />
+                </div>
+              </div>
+            )}
+
+            {renderDamageEditor(spellDamageRows, setSpellDamageRows, "force")}
           </div>
-        ) : (
+        )}
+
+        {mode === "area" && (
           <div className="stack-sm">
-            {/* Optional 1-tap spell quick-fill when local Pathbuilder sheet exists */}
             {quickSpells.length > 0 && (
               <div className="field-row">
                 <label className="field-label" htmlFor="qa-spell-fill">
@@ -754,9 +1106,9 @@ export function QuickActionsPanel({
                   id="qa-spell-fill"
                   className="select input-xs"
                   value=""
-                  onChange={(e) => handleQuickFillSpell(e.target.value)}
+                  onChange={(e) => handleQuickFillSpellInto("area", e.target.value)}
                 >
-                  <option value="">-- Prefill a spell (or type freely below) --</option>
+                  <option value="">-- Prefill a spell (or draw freely below) --</option>
                   {quickSpells.map((s) => (
                     <option key={s.name} value={s.name}>
                       {s.name} (DC {s.dc})
@@ -782,7 +1134,7 @@ export function QuickActionsPanel({
 
             <div className="field-row">
               <span className="field-label">Shape</span>
-              <div className="qa-shape-grid">
+              <div className="qa-shape-grid qa-shape-grid-5">
                 {SHAPE_OPTIONS.map((opt) => (
                   <button
                     key={opt.id}
@@ -796,28 +1148,34 @@ export function QuickActionsPanel({
                   </button>
                 ))}
               </div>
+              <span className="row-sub">{areaHelperText}</span>
             </div>
 
-            <div className="two-col" style={{ alignItems: "end" }}>
-              <div className="field-row">
-                <label className="field-label" htmlFor="qa-area-size">
-                  Size (ft)
-                </label>
-                <input
-                  id="qa-area-size"
-                  type="number"
-                  min={5}
-                  max={120}
-                  step={5}
-                  className="input"
-                  value={areaSizeFt}
-                  onChange={(e) =>
-                    setAreaSizeFt(
-                      Math.max(5, Math.min(120, Number(e.target.value) || 20))
-                    )
-                  }
-                />
-              </div>
+            <div
+              className={areaShape === "freehand" ? "stack-xs" : "two-col"}
+              style={{ alignItems: "end" }}
+            >
+              {areaShape !== "freehand" && (
+                <div className="field-row">
+                  <label className="field-label" htmlFor="qa-area-size">
+                    Size (ft)
+                  </label>
+                  <input
+                    id="qa-area-size"
+                    type="number"
+                    min={5}
+                    max={120}
+                    step={5}
+                    className="input"
+                    value={areaSizeFt}
+                    onChange={(e) =>
+                      setAreaSizeFt(
+                        Math.max(5, Math.min(120, Number(e.target.value) || 20))
+                      )
+                    }
+                  />
+                </div>
+              )}
               <button
                 type="button"
                 className={`btn btn-sm ${
@@ -827,12 +1185,16 @@ export function QuickActionsPanel({
                 onClick={() => void handlePlaceOnMap()}
                 title={
                   isObrAvailable
-                    ? "Click on the Owlbear map to snap 5-10-5 grid squares and grab targets"
+                    ? "Click or drag on the Owlbear map to draw the area and grab targets"
                     : "Available inside Owlbear Rodeo"
                 }
               >
                 <Crosshair size={13} />
-                {isAoeToolActive ? "Cancel placing" : "Place on map"}
+                {isAoeToolActive
+                  ? "Cancel drawing (Esc)"
+                  : areaShape === "freehand"
+                  ? "Draw area on map"
+                  : "Place / Draw on map"}
               </button>
             </div>
 
@@ -847,66 +1209,7 @@ export function QuickActionsPanel({
               </label>
             )}
 
-            <div className="stack-xs">
-              <div className="btn-row-spread">
-                <span className="field-label">Damage</span>
-                <button
-                  type="button"
-                  className="btn btn-ghost btn-xs"
-                  onClick={() =>
-                    setAreaDamageRows((prev) => [
-                      ...prev,
-                      makeDamageRow("", "force"),
-                    ])
-                  }
-                >
-                  <Plus size={11} /> Damage type
-                </button>
-              </div>
-              {areaDamageRows.map((row) => (
-                <div key={row.id} className="qa-damage-row">
-                  <input
-                    type="number"
-                    min={0}
-                    className="input input-xs"
-                    placeholder="Amt"
-                    value={row.amount}
-                    onChange={(e) =>
-                      updateDamageRow(setAreaDamageRows, row.id, {
-                        amount: e.target.value,
-                      })
-                    }
-                  />
-                  <select
-                    className="select input-xs"
-                    value={row.type}
-                    onChange={(e) =>
-                      updateDamageRow(setAreaDamageRows, row.id, {
-                        type: e.target.value,
-                      })
-                    }
-                  >
-                    {QUICK_DAMAGE_TYPES.map((t) => (
-                      <option key={t} value={t}>
-                        {t}
-                      </option>
-                    ))}
-                  </select>
-                  {areaDamageRows.length > 1 ? (
-                    <button
-                      type="button"
-                      className="btn-icon"
-                      aria-label="Remove damage row"
-                      onClick={() => removeDamageRow(setAreaDamageRows, row.id)}
-                    >
-                      <X size={12} />
-                    </button>
-                  ) : (
-                    <span />
-                  )}
-                </div>
-              ))}
-            </div>
+            {renderDamageEditor(areaDamageRows, setAreaDamageRows, "force")}
 
             <div className="two-col">
               <div className="field-row">
@@ -979,7 +1282,7 @@ export function QuickActionsPanel({
               <div className="qa-chip-wrap">
                 {areaTargetIds.length === 0 ? (
                   <span className="row-sub">
-                    Click <strong>Place on map</strong> or add targets below.
+                    Click <strong>Place / Draw on map</strong> or add targets below.
                   </span>
                 ) : (
                   areaTargetIds.map((id) => {
@@ -1073,9 +1376,11 @@ export function QuickActionsPanel({
             ? "Sending..."
             : isHubMode
             ? "Send to Hub"
-            : mode === "area"
-            ? "Send to GM Saves"
-            : "Log Strike"}
+            : mode === "strike" || (mode === "spell" && spellResolution === "attack")
+            ? mode === "strike"
+              ? "Log Strike"
+              : "Log Spell Attack"
+            : "Send to GM Saves"}
         </button>
 
         {sentNotice && (
@@ -1116,7 +1421,10 @@ export function QuickActionsPanel({
           className="qa-mode-link"
           onClick={onSwitchToFullPanel}
         >
-          <SlidersHorizontal size={11} style={{ verticalAlign: "middle", marginRight: 4 }} />
+          <SlidersHorizontal
+            size={11}
+            style={{ verticalAlign: "middle", marginRight: 4 }}
+          />
           {isGm
             ? "Open full PF2e sheet & monster actions"
             : "Open full PF2e sheet actions (tactical, shield block, spellbook)"}

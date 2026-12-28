@@ -2592,6 +2592,10 @@ dialog.help-dialog::backdrop {
   border: 1px solid var(--border);
 }
 
+.qa-segmented-3 {
+  grid-template-columns: repeat(3, 1fr);
+}
+
 .qa-seg-btn {
   display: inline-flex;
   align-items: center;
@@ -2618,6 +2622,36 @@ dialog.help-dialog::backdrop {
   display: grid;
   grid-template-columns: repeat(4, 1fr);
   gap: 4px;
+}
+
+.qa-shape-grid-5 {
+  grid-template-columns: repeat(5, 1fr);
+}
+
+.target-action-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 6px 10px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-alt);
+}
+
+.target-action-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.target-action-name {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .qa-shape-btn {

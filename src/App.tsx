@@ -17,6 +17,9 @@ import {
   RefreshCw,
   WifiOff,
   SlidersHorizontal,
+  Sparkles,
+  Crosshair,
+  X,
 } from "lucide-react";
 import { LOGO_URL } from "./core/constants";
 import {
@@ -119,7 +122,10 @@ import {
 } from "./features/combat/undoStack";
 import { PathbuilderPanel } from "./features/pathbuilder/PathbuilderPanel";
 import { CombatActionPanel } from "./features/combat/CombatActionPanel";
-import { QuickActionsPanel } from "./features/combat/QuickActionsPanel";
+import {
+  QuickActionsPanel,
+  type QuickActionMode,
+} from "./features/combat/QuickActionsPanel";
 import type { QuickTargetOption } from "./features/combat/quickActionHelpers";
 import { TenMinRestModal } from "./features/combat/TenMinRestModal";
 import { applyDailyPrep, applyTenMinuteRest } from "./features/combat/restUtils";
@@ -228,6 +234,10 @@ export function App() {
   const [appTheme, setAppTheme] = useState<AppThemeId>(() => loadSavedTheme());
   const [menuOpen, setMenuOpen] = useState<boolean>(false);
   const [useFullCombatPanel, setUseFullCombatPanel] = useState<boolean>(false);
+  const [requestedQuickMode, setRequestedQuickMode] = useState<{
+    mode: QuickActionMode;
+    nonce: number;
+  } | null>(null);
   const [capturedArea, setCapturedArea] = useState<AoeAreaCapturedEvent | null>(
     null
   );
@@ -488,6 +498,7 @@ export function App() {
 
     void registerAoeTool({
       playerId: obr.playerId,
+      isGm,
       onPreviewUpdate: setAoePreview,
       onToolActiveChange: setIsAoeToolActive,
       onAreaCaptured: (captured) => {
@@ -517,7 +528,17 @@ export function App() {
       cleanupAoeTool?.();
       void clearAllCastFlashes();
     };
-  }, [obr.isReady, obr.playerId]);
+  }, [obr.isReady, obr.playerId, isGm]);
+
+  // 1-click Map Token Target Picking: clicking ANY character token (monster, NPC, or ally)
+  // on the Owlbear map immediately selects it as the active target for Strike / Spell!
+  useEffect(() => {
+    if (!obr.isReady || !obr.selectedTokenId) return;
+    const pool = isGm ? obr.gmSceneTokens : obr.sceneTokens;
+    const matched = pool.find((t) => t.id === obr.selectedTokenId);
+    if (!matched) return;
+    setSelectedTarget(matched);
+  }, [obr.isReady, obr.selectedTokenId, isGm, obr.gmSceneTokens, obr.sceneTokens]);
 
   const appendEventToActiveSession = useCallback((event: CombatEvent) => {
     setLatestEventId(event.id);
@@ -3387,45 +3408,49 @@ export function App() {
 
           {menuOpen && (
             <div className="header-menu-dropdown" role="menu">
-              <button
-                type="button"
-                className="header-menu-item"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setTerrainOpen(true);
-                }}
-              >
-                <span className="header-menu-item-left">
-                  <Mountain size={13} /> Map &amp; Terrain
-                </span>
-                {terrain.zones.length > 0 && (
-                  <span className="badge">{terrain.zones.length}</span>
-                )}
-              </button>
+              {isGm && (
+                <>
+                  <button
+                    type="button"
+                    className="header-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setTerrainOpen(true);
+                    }}
+                  >
+                    <span className="header-menu-item-left">
+                      <Mountain size={13} /> Map &amp; Terrain
+                    </span>
+                    {terrain.zones.length > 0 && (
+                      <span className="badge">{terrain.zones.length}</span>
+                    )}
+                  </button>
 
-              <button
-                type="button"
-                className="header-menu-item"
-                role="menuitem"
-                onClick={() => {
-                  setMenuOpen(false);
-                  setFogOpen(true);
-                }}
-              >
-                <span className="header-menu-item-left">
-                  <Eye size={13} /> Fog &amp; Vision
-                </span>
-                <span className="badge">
-                  {fog.config.mode === "off"
-                    ? "Off"
-                    : fog.config.mode === "reveal_all"
-                    ? "All"
-                    : fog.config.directionalVisionEnabled
-                    ? `${fog.config.defaultConeAngleDeg}°`
-                    : "360°"}
-                </span>
-              </button>
+                  <button
+                    type="button"
+                    className="header-menu-item"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      setFogOpen(true);
+                    }}
+                  >
+                    <span className="header-menu-item-left">
+                      <Eye size={13} /> Fog &amp; Vision
+                    </span>
+                    <span className="badge">
+                      {fog.config.mode === "off"
+                        ? "Off"
+                        : fog.config.mode === "reveal_all"
+                        ? "All"
+                        : fog.config.directionalVisionEnabled
+                        ? `${fog.config.defaultConeAngleDeg}°`
+                        : "360°"}
+                    </span>
+                  </button>
+                </>
+              )}
 
               <button
                 type="button"
@@ -3721,6 +3746,60 @@ export function App() {
           </div>
         )}
 
+      {/* Stitch-style Map Target Action Bar (appears when any monster/NPC/ally token is picked in Combat) */}
+      {currentPhase === "combat" && selectedTarget && (
+        <div className="target-action-bar" role="region" aria-label="Selected map target actions">
+          <div className="target-action-label">
+            <Crosshair size={13} style={{ color: "var(--accent)", flexShrink: 0 }} />
+            <span className="target-action-name">{selectedTarget.name}</span>
+          </div>
+          <div className="btn-row" style={{ gap: 4, flexShrink: 0 }}>
+            <button
+              type="button"
+              className="btn btn-primary btn-xs"
+              onClick={() => {
+                setUseFullCombatPanel(false);
+                setRequestedQuickMode({ mode: "strike", nonce: Date.now() });
+                setActiveTab("combat");
+              }}
+            >
+              <Swords size={11} /> Strike
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => {
+                setUseFullCombatPanel(false);
+                setRequestedQuickMode({ mode: "spell", nonce: Date.now() });
+                setActiveTab("combat");
+              }}
+            >
+              <Sparkles size={11} /> Spell
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary btn-xs"
+              onClick={() => {
+                setUseFullCombatPanel(false);
+                setRequestedQuickMode({ mode: "area", nonce: Date.now() });
+                setActiveTab("combat");
+              }}
+            >
+              <Flame size={11} /> Area
+            </button>
+            <button
+              type="button"
+              className="btn-icon"
+              aria-label="Clear selected target"
+              title="Clear selected target"
+              onClick={() => setSelectedTarget(null)}
+            >
+              <X size={11} />
+            </button>
+          </div>
+        </div>
+      )}
+
       <main className="app-content">
         {showOfflineBanner && (
           <div className="offline-banner" role="alert">
@@ -3903,6 +3982,25 @@ export function App() {
               connector.isConnected ? handleRemoveCombatantCondition : undefined
             }
             onPlayerEndTurn={!isGm ? handlePlayerEndTurnRelay : undefined}
+            onPickTargetCombatant={
+              currentPhase === "combat"
+                ? (target) => {
+                    const matchedToken = (isGm ? obr.gmSceneTokens : obr.sceneTokens).find(
+                      (t) =>
+                        (target.linkedTokenId && t.id === target.linkedTokenId) ||
+                        t.name.trim().toLowerCase() ===
+                          target.name.trim().toLowerCase()
+                    );
+                    setSelectedTarget(
+                      matchedToken ?? {
+                        id: target.linkedTokenId ?? target.id,
+                        name: target.name,
+                        position: { x: 0, y: 0 },
+                      }
+                    );
+                  }
+                : undefined
+            }
             onOpenBattleConsole={
               isGm && !connector.isConnected && isBattleRealtimeConfigured()
                 ? handleOpenBattleConsole
@@ -3936,6 +4034,7 @@ export function App() {
             activeCharacter={effectiveCombatSheet}
             combatants={quickActionCombatants}
             selectedTarget={selectedTarget}
+            requestedMode={requestedQuickMode}
             isObrAvailable={obr.isObrAvailable}
             isAoeToolActive={isAoeToolActive}
             lastCapturedArea={capturedArea}
@@ -4152,7 +4251,7 @@ export function App() {
         />
       )}
 
-      {fogOpen && (
+      {isGm && fogOpen && (
         <FogDrawer
           fog={fog}
           isGm={isGm}
@@ -4165,7 +4264,7 @@ export function App() {
         />
       )}
 
-      {terrainOpen && (
+      {isGm && terrainOpen && (
         <TerrainMovementDrawer
           terrain={terrain}
           isGm={isGm}

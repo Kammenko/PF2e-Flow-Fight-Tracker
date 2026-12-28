@@ -14,6 +14,8 @@ export interface ObrContextState {
   roomId: string | null;
   sceneTokens: TokenRef[];
   gmSceneTokens: TokenRef[];
+  /** Single currently selected CHARACTER token ID on the Owlbear map, if any. */
+  selectedTokenId: string | null;
   partyPlayers: PartyMemberRef[];
   /** Only active outside OBR for local browser testing */
   setSimulatedRole: (role: ObrRole) => void;
@@ -52,6 +54,7 @@ export function useObrContext(): ObrContextState {
   const [partyPlayers, setPartyPlayers] = useState<PartyMemberRef[]>(() =>
     OBR.isAvailable ? [] : DEMO_PARTY_PLAYERS
   );
+  const [selectedTokenId, setSelectedTokenId] = useState<string | null>(null);
 
   useEffect(() => {
     if (!OBR.isAvailable) {
@@ -78,11 +81,12 @@ export function useObrContext(): ObrContextState {
 
     OBR.onReady(async () => {
       if (cancelled) return;
-      const [currentRole, id, name, currentParty] = await Promise.all([
+      const [currentRole, id, name, currentParty, initialSelection] = await Promise.all([
         OBR.player.getRole(),
         OBR.player.getId(),
         OBR.player.getName(),
         OBR.party.getPlayers().catch(() => [] as Player[]),
+        OBR.player.getSelection().catch(() => undefined),
       ]);
       if (cancelled) return;
 
@@ -91,6 +95,11 @@ export function useObrContext(): ObrContextState {
       setPlayerName(name);
       setRoomId(OBR.room?.id ?? null);
       setPartyPlayers(mapObrPlayers(currentParty));
+      setSelectedTokenId(
+        initialSelection && initialSelection.length === 1
+          ? initialSelection[0]
+          : null
+      );
       setIsReady(true);
 
       await refreshTokens();
@@ -99,6 +108,8 @@ export function useObrContext(): ObrContextState {
       unsubPlayer = OBR.player.onChange((player) => {
         setRole(player.role === "GM" ? "GM" : "PLAYER");
         setPlayerName(player.name);
+        const sel = player.selection;
+        setSelectedTokenId(sel && sel.length === 1 ? sel[0] : null);
       });
 
       unsubParty = OBR.party.onChange((players) => {
@@ -145,6 +156,7 @@ export function useObrContext(): ObrContextState {
     roomId,
     sceneTokens,
     gmSceneTokens,
+    selectedTokenId,
     partyPlayers,
     setSimulatedRole,
   };

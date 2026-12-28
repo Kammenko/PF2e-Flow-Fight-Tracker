@@ -21,7 +21,7 @@ export async function registerCombatContextMenu(
     icons: [
       {
         icon: ICON_URL,
-        label: "Log Attack / Spell on Target",
+        label: "Actions on Target (Strike / Spell)",
         filter: {
           every: [{ key: "layer", value: "CHARACTER" }],
           min: 1,

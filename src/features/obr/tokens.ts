@@ -43,6 +43,7 @@ export function itemToTokenRef(item: Item, dpi?: number): TokenRef {
     name: extractTokenName(item),
     imageUrl: isImage(item) ? item.image.url : undefined,
     visible: item.visible,
+    createdUserId: item.createdUserId,
     position: { x: item.position.x, y: item.position.y },
     gridCell,
     gridSize,

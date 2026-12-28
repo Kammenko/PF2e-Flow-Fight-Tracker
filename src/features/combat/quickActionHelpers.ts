@@ -126,12 +126,14 @@ export function normalizeDamageDrafts(
 }
 
 export interface BuildReportActionInput {
-  mode: "strike" | "area";
+  mode: "strike" | "spell" | "area";
   fightId: string;
   actorId: string;
   name: string;
   damageRows: Array<{ amount: string | number; type: string }>;
   targets: string[];
+  /** For `spell` mode: choose whether the spell resolves via a Save or a Spell Attack roll. */
+  spellResolution?: "save" | "attack";
   save?: {
     type: "reflex" | "fortitude" | "will";
     dc: string | number;
@@ -176,17 +178,26 @@ export function buildReportActionCommand(
     return {
       ok: false,
       error:
-        input.mode === "strike"
-          ? "Pick a target first."
-          : "Place the area on the map or add at least one target.",
+        input.mode === "area"
+          ? "Draw the area on the map or add at least one target."
+          : "Pick a target on the map or from the list first.",
     };
   }
 
   const damage = normalizeDamageDrafts(input.damageRows);
   const name =
-    input.name.trim() || (input.mode === "strike" ? "Strike" : "Area Effect");
+    input.name.trim() ||
+    (input.mode === "strike"
+      ? "Strike"
+      : input.mode === "spell"
+      ? "Spell"
+      : "Area Effect");
 
-  if (input.mode === "area") {
+  const usesSave =
+    input.mode === "area" ||
+    (input.mode === "spell" && (input.spellResolution ?? "save") === "save");
+
+  if (usesSave) {
     const dcNum = Number(input.save?.dc);
     if (!Number.isFinite(dcNum) || dcNum <= 0) {
       return { ok: false, error: "Enter a valid Save DC." };
@@ -233,7 +244,7 @@ export function buildReportActionCommand(
       name,
       damage,
       attack,
-      targets: [targets[0]],
+      targets: input.mode === "strike" ? [targets[0]] : targets,
     },
   };
 }
